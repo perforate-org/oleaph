@@ -128,6 +128,13 @@ fn a_call_that_stops_is_decided_where_it_begins() {
     let elsewhere = turn(&states, (&buying(), 0), ("app/shop/b", 0));
     let refused = Outcome::Aborted(Abort::Unfounded(ID));
     assert_eq!(command(&mut states[0], 3, elsewhere), refused);
+    let answered = heard(&halted()[0]);
+    let last = turn(&states, (&answered, 1), ("app/shop/b", 0));
+    assert_eq!(
+        command(&mut states[0], 3, last),
+        refused,
+        "nor a later turn"
+    );
 
     let call = buying();
     let read = read_for(&states, BUYS, &call);

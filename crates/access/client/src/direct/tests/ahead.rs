@@ -36,7 +36,7 @@ use crate::shards::{Error, Shards};
 const HALF: &[u8] = b"app/shop/m";
 
 /// What the first shard pledges each call that asks for a value.
-const PLEDGE: Pledge = Pledge::new([5; 32], None);
+const PLEDGE: Pledge = Pledge::new([5; 32], Some(Deadline::from_millis(NOW + 300_000)));
 
 /// Lets `length` go by on the paused clock of a test.
 async fn passes(length: Duration) {

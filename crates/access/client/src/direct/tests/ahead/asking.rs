@@ -9,6 +9,7 @@ use oleaph_storage::{
 };
 
 use crate::remote::Rehearse;
+use crate::shards::results::{Drawn, Later, Results, Work};
 
 use super::*;
 
@@ -19,7 +20,7 @@ const TAKES: Duration = Duration::from_millis(100);
 const GRACE: Duration = Duration::from_secs(10);
 
 /// What the first shard, which has no ledger here, has asked for, as one does.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Asks {
     /// What each call, by what brought it, was answered.
     asked: Mutex<BTreeMap<String, Asked>>,
@@ -29,6 +30,29 @@ pub(super) struct Asks {
     full: AtomicUsize,
     /// What it says of every request, if it sends none.
     refuses: Mutex<Option<Abort>>,
+    /// The keys where the transactions it was told to end are decided.
+    decided: Mutex<Vec<Vec<u8>>>,
+    /// How often nobody hears back of it, though it sends what it is asked.
+    lost: AtomicUsize,
+    /// How long a request takes.
+    takes: Mutex<Duration>,
+    /// How long the second shard takes to let go of anything.
+    lets_go: Mutex<Duration>,
+}
+
+impl Default for Asks {
+    fn default() -> Self {
+        Self {
+            asked: Mutex::default(),
+            payments: AtomicUsize::new(0),
+            full: AtomicUsize::new(0),
+            refuses: Mutex::new(None),
+            decided: Mutex::default(),
+            lost: AtomicUsize::new(0),
+            takes: Mutex::new(TAKES),
+            lets_go: Mutex::new(Duration::ZERO),
+        }
+    }
 }
 
 /// What a call was answered.
@@ -80,6 +104,12 @@ impl Asks {
         (shard, command): (ShardId, &Command),
     ) -> Option<Option<Reply>> {
         if shard != ShardId::FIRST {
+            let is_abort =
+                matches!(command, Command::Decide(decide) if decide.decision() == Decision::Abort);
+            let late = *self.lets_go.lock();
+            if is_abort && !late.is_zero() {
+                passes(late).await;
+            }
             return None;
         }
         if let Command::Ahead(ahead) = command {
@@ -88,6 +118,7 @@ impl Asks {
         let Command::Decide(decide) = command else {
             return None;
         };
+        self.decided.lock().push(decide.primary().key().to_vec());
         if decide.decision() == Decision::Abort {
             return self.held(decide, pair.now()).map(Some);
         }
@@ -144,7 +175,8 @@ impl Asks {
         if let Some(refused) = self.refused(call, pair.now()) {
             return Some(aborted(refused));
         }
-        let at = pair.now().after(TAKES);
+        let takes = *self.takes.lock();
+        let at = pair.now().after(takes);
         let pays = !wanted.only_reads();
         let asked = Asked {
             answers: answered(call.answers(), wanted, at),
@@ -160,10 +192,11 @@ impl Asks {
             let lets_go = Decide::new(decide.id(), primary, decide.deadline(), Decision::Abort);
             let _aborted = pair.shards[0].apply(Command::Decide(lets_go));
         }
-        if !pair.hears() {
+        let less = |lost: usize| lost.checked_sub(1);
+        if self.lost.fetch_update(SeqCst, SeqCst, less).is_ok() {
             return None;
         }
-        passes(TAKES).await;
+        passes(takes).await;
         Some(aborted(Abort::Answered))
     }
 
@@ -194,6 +227,20 @@ async fn tried(pair: &Pair, number: u64, steps: &[&str]) -> (Result<String, Erro
 
 /// What a call says that did all its steps.
 const DONE: &str = "done";
+
+/// The parts that the first shard was sent: of which transaction, and which turn of
+/// it.
+fn turns(pair: &Pair) -> Vec<(Txn, u32)> {
+    let sent = pair.sent.lock().clone();
+    let home = sent.iter().filter(|(shard, _)| *shard == ShardId::FIRST);
+    let turns = home.filter_map(|(_, command)| {
+        let Command::Ahead(ahead) = command else {
+            return None;
+        };
+        Some((ahead.id(), ahead.turn()))
+    });
+    turns.collect()
+}
 
 /// Whether no transaction holds anything on either shard.
 async fn is_free(pair: &Pair) -> bool {
@@ -236,15 +283,7 @@ async fn each_answer_is_a_turn_of_the_same_transaction() {
     );
     assert_eq!(pair.asks.paid(), 2);
     assert_eq!([pair.value("z2"), pair.value("b3")], [b"x", b"x"]);
-    let sent = pair.sent.lock().clone();
-    let home = sent.iter().filter(|(shard, _)| *shard == ShardId::FIRST);
-    let turns = home.filter_map(|(_, command)| {
-        let Command::Ahead(ahead) = command else {
-            return None;
-        };
-        Some((ahead.id(), ahead.turn()))
-    });
-    let turns: Vec<_> = turns.collect();
+    let turns = turns(&pair);
     let (first, _) = *turns.first().unwrap();
     assert_eq!(turns, [(first, 0), (first, 1), (first, 2)]);
     assert!(is_free(&pair).await);
@@ -255,13 +294,16 @@ async fn each_answer_is_a_turn_of_the_same_transaction() {
 async fn who_does_not_hear_of_an_answer_asks_once_more_and_pays_once() {
     let pair = pair();
     let steps = ["write b1", "write z1", "pay"];
-    // The parts are heard of, and not that the requests are sent.
-    pair.unheard.store(1, Ordering::Relaxed);
-    let asked = pair.asks.full.load(SeqCst);
-    assert_eq!(asked, 0);
+    pair.asks.lost.store(1, SeqCst);
     let (said, at) = tried(&pair, 1, &steps).await;
     assert_eq!((said, pair.asks.paid()), (Ok(DONE.to_owned()), 1));
     assert!(at < Duration::from_secs(5), "{at:?}");
+    let turns = turns(&pair).into_iter().map(|(_, turn)| turn);
+    assert_eq!(
+        turns.collect::<Vec<_>>(),
+        [0, 1],
+        "it is prepared once each"
+    );
     assert!(is_free(&pair).await);
 }
 
@@ -334,4 +376,120 @@ async fn of_two_that_paid_and_want_what_the_other_holds_both_go_on_in_the_end() 
     let last = ann.1.max(bob.1);
     assert!(last >= GRACE && last < GRACE * 2, "{last:?}");
     assert!(is_free(&pair).await);
+}
+
+/// Whoever made it first stopped once it was answered.
+#[tokio::test(start_paused = true)]
+async fn one_that_was_answered_before_goes_on_from_there() {
+    let pair = pair();
+    let steps = ["write b1", "write z1", "pay"];
+    let gone = tokio::time::timeout(TAKES / 2, tried(&pair, 1, &steps)).await;
+    assert!(gone.is_err(), "it stopped half way");
+    let (before, _) = *turns(&pair).first().unwrap();
+    for replica in &pair.shards {
+        let first = |state: oleaph_shard::Reading<'_, _>| {
+            let part = state.kv().prepared(before).unwrap();
+            let (primary, deadline) = (part.primary().clone(), part.deadline());
+            Decide::new(part.id(), primary, deadline, Decision::Abort)
+        };
+        let lets_go = replica.read(first).await.unwrap();
+        let _aborted = replica.apply(Command::Decide(lets_go));
+    }
+    passes(TAKES).await;
+    let (said, _) = tried(&pair, 1, &steps).await;
+    assert_eq!((said, pair.asks.paid()), (Ok(DONE.to_owned()), 1));
+    let decided = pair.asks.decided.lock().clone();
+    assert!(decided.len() > 1, "{decided:?}");
+    assert!(
+        decided.iter().all(|key| key == b"app/shop/"),
+        "the shard of its first key knows its answers: {decided:?}"
+    );
+}
+
+/// What a client asks for itself may be made twice, until the first shard owes it.
+#[tokio::test(start_paused = true)]
+async fn a_client_s_call_is_owed_before_it_asks() {
+    let pair = pair();
+    let call = crate::fixture::call("steps", &["write b1", "write z1", "pay"]);
+    let ran = Direct::new(&pair).run_call(SpaceId::DEFAULT, &call).await;
+    assert_eq!((ran, pair.asks.paid()), (Ok(replied(DONE)), 1));
+    let sent = pair.sent.lock().clone();
+    let mut parts = sent.iter().filter_map(|(_, command)| match command {
+        Command::Ahead(ahead) => Some(ahead.call()),
+        _ => None,
+    });
+    assert!(parts.all(|call| call.draw().is_some()));
+}
+
+/// Keeps no results.
+#[derive(Debug)]
+struct Bare;
+
+impl Results for Bare {
+    fn kept(&self, _work: &Work) -> Option<Drawn> {
+        None
+    }
+
+    fn drawn(&self, _work: Work) -> Later<'_, Option<Drawn>> {
+        Box::pin(std::future::ready(None))
+    }
+}
+
+/// It would run where it is made, which is not where requests are sent.
+#[tokio::test(start_paused = true)]
+async fn one_that_only_reads_is_made_by_the_members_once_it_asks() {
+    let pair = pair();
+    let call = crate::fixture::call("steps", &["read b1", "read z1", "look"]);
+    let call = call.with_access(Access::Read);
+    let results: Arc<dyn Results> = Arc::new(Bare);
+    let direct = Direct::new(&pair).keeping(Some(&results));
+    let ran = direct.run_call(SpaceId::DEFAULT, &call).await;
+    assert_eq!(ran, Ok(replied(DONE)));
+}
+
+/// The second shard holds what nobody told it to let go of.
+#[tokio::test(start_paused = true)]
+async fn one_that_looks_goes_on_once_both_shards_let_go() {
+    for (full, least, most) in [(0, 10, 11), (3, 10, 20)] {
+        let pair = pair();
+        *pair.asks.lets_go.lock() = TAKES * 10;
+        pair.asks.full.store(full, SeqCst);
+        let (said, at) = tried(&pair, 1, &["write b1", "write z1", "look"]).await;
+        assert_eq!(said, Ok(DONE.to_owned()));
+        assert!(at >= TAKES * least && at < TAKES * most, "{full}: {at:?}");
+        assert!(is_free(&pair).await);
+    }
+}
+
+/// Another holds what it wants for longer than it may take, and the first shard
+/// lets go of nothing so soon after an answer.
+#[tokio::test(start_paused = true)]
+async fn one_that_gives_up_lets_go_as_soon_as_it_may() {
+    let pair = pair();
+    let takes = Duration::from_secs(25);
+    *pair.asks.takes.lock() = takes;
+    let (ann, bob) = join(
+        tried(&pair, 1, &["write b1", "write z9", "pay", "write z1"]),
+        async {
+            passes(takes - Duration::from_secs(1)).await;
+            tried(&pair, 2, &["write b2", "write z1", "pay"]).await
+        },
+    )
+    .await;
+    assert_eq!((ann.0, bob.0), (Err(Error::Contended), Ok(DONE.to_owned())));
+    assert!(ann.1 >= takes + GRACE, "{:?}", ann.1);
+    assert!(is_free(&pair).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_that_gives_up_and_hears_nothing_of_that_is_uncertain() {
+    let pair = pair();
+    pair.asks.full.store(usize::MAX, SeqCst);
+    let steps = ["write b1", "write z1", "pay"];
+    let (ann, ()) = join(tried(&pair, 1, &steps), async {
+        passes(Duration::from_secs(20)).await;
+        pair.unheard.store(usize::MAX, Ordering::Relaxed);
+    })
+    .await;
+    assert_eq!(ann.0, Err(Error::Uncertain));
 }

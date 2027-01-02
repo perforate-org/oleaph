@@ -779,6 +779,37 @@ fn a_query_and_a_run_ahead_run_an_app() {
 }
 
 #[test]
+fn what_a_call_run_ahead_came_to_reads_back() {
+    let said = oleaph_storage::Interpreted::Replied(b"done".to_vec());
+    let ended = Came::Ended(oleaph_storage::Metered::new(said, 7));
+    for came in [ended, Came::Looks, Came::Pays] {
+        for answers in [None, Some(Answers::default())] {
+            let release = Digest::component(b"shop").into();
+            let ran = Rehearsal::new(release, came.clone(), Scout::default(), Vec::new());
+            let ran = ran.with_answers(answers.clone());
+            assert_eq!((ran.came(), ran.answers()), (&came, answers.as_ref()));
+            let reply = Reply::Rehearsed(Box::new(Rehearsed::Ran(Box::new(ran))));
+            assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+        }
+    }
+}
+
+#[test]
+fn a_later_turn_shows_that_an_earlier_one_is_prepared() {
+    let digest = [1; 32];
+    let moments = Moments::since(Deadline::ZERO);
+    let prepared = oleaph_storage::Stage::Prepared {
+        outline: oleaph_storage::OutlineDigest::new(digest),
+        part: oleaph_storage::PartDigest::new(digest),
+        turn: 2,
+        moments,
+    };
+    let reaches = |turn| Progress::Turn(turn).is_reached_at(Some(prepared));
+    assert_eq!([1, 2, 3].map(reaches), [true, true, false]);
+    assert!(!Progress::Turn(0).is_reached_at(None));
+}
+
+#[test]
 fn a_reply_lists_at_most_so_many_digests() {
     let digest = ParcelDigest::new([7; 32]);
     let most = Reply::Digests(vec![digest; MAX_DIGESTS]);

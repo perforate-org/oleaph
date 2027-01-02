@@ -55,8 +55,10 @@ pub(crate) async fn run<S: Shards>(
         if let Some(finds) = &finds {
             scout = scout.finding(Arc::<Finds>::clone(finds));
         }
+        // Where it awaits an answer, it stops, for whoever can to ask for that.
+        let awaits = call.clone().awaiting();
         let ran = txn
-            .run_on(scout, (space, call), (&kept, finds.as_deref()))
+            .run_on(scout, (space, &awaits), (&kept, finds.as_deref()))
             .await?;
         return Ok(match ran {
             Ok(came) => {
@@ -341,4 +343,31 @@ pub(crate) fn chance_for(call: &oleaph_storage::Call) -> Result<Chance, Error> {
 /// Why a call that makes more reads than one may was not run.
 pub(super) fn too_many() -> Error {
     Error::Failed("the call made more reads than one runs ahead".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::{Digest, Scout};
+
+    use super::{Deadline, Ran};
+    use crate::remote::{Came as At, Rehearsal};
+
+    #[test]
+    fn a_call_is_decided_where_it_first_wrote_and_changed_all_it_wrote() {
+        let wrote = |written: Vec<Vec<u8>>| Ran {
+            touched: Vec::new(),
+            now: Deadline::ZERO,
+            rehearsal: Rehearsal::new(
+                Digest::component(b"shop").into(),
+                At::Pays,
+                Scout::default(),
+                written,
+            ),
+        };
+        let ran = wrote(vec![b"m".to_vec(), b"a".to_vec()]);
+        assert_eq!(ran.primary().as_deref(), Some(&b"m"[..]));
+        let changed = ran.changed();
+        assert!(changed.has(b"m") && changed.has(b"a") && !changed.has(b"b"));
+        assert_eq!(wrote(Vec::new()).primary(), None, "it touched nothing");
+    }
 }

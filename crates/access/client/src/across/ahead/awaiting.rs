@@ -14,6 +14,7 @@
 //! [while](GRACE) each does, and makes the call again in another transaction, with
 //! the answers it has.
 
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -250,7 +251,7 @@ impl<S: Shards> Awaiting<'_, '_, S> {
     async fn refused(
         &mut self,
         (plan, held): (Plan, Option<(Vec<ShardId>, Deadline)>),
-        mut prepared: Vec<(ShardId, Prepared)>,
+        prepared: Vec<(ShardId, Prepared)>,
     ) -> Next {
         let shards = self.coordinator.shards;
         let Some((holders, until)) = held else {
@@ -277,17 +278,16 @@ impl<S: Shards> Awaiting<'_, '_, S> {
             return Next::Done(Ending::Refused(Abort::Delivered));
         }
         // One that refused holds what it did, and so does one that was not asked.
-        prepared.retain(|(shard, prepared)| !holders.contains(shard) && prepared.may_hold());
-        let newly = prepared.into_iter().map(|(shard, _)| shard);
-        let all: Vec<_> = holders.into_iter().chain(newly).collect();
+        let newly = prepared.iter().filter(|(_, prepared)| prepared.may_hold());
+        let newly = newly.map(|(shard, _)| *shard);
+        let all: BTreeSet<_> = holders.into_iter().chain(newly).collect();
+        let all: Vec<_> = all.into_iter().collect();
         let is_over = refusal
             .as_ref()
             .is_some_and(|(_, abort)| matches!(abort, Abort::RolledBack(_) | Abort::Unfounded(_)));
         if is_over || shards.now() >= until {
-            let ending = match refusal {
-                Some((_, abort)) if !is_over => Ending::Refused(abort),
-                _ => Ending::Out(Transacted::Aborted),
-            };
+            let aborted = Ending::Out(Transacted::Aborted);
+            let ending = refusal.map_or(aborted, |(_, abort)| Ending::Refused(abort));
             return Next::Done(self.release((plan, all), ending).await);
         }
         self.held = Some(Held {
@@ -310,9 +310,7 @@ impl<S: Shards> Awaiting<'_, '_, S> {
         let Some(held) = self.held.take() else {
             return ending;
         };
-        while shards.now() < held.until {
-            shards.pause(MOST_PAUSE).await;
-        }
+        shards.pause(held.until.since(shards.now())).await;
         self.release((held.plan, held.shards), ending).await
     }
 
