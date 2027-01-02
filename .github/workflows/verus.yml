@@ -12,7 +12,7 @@ on:
     branches: [main]
     paths:
       - "crates/codec/**"
-      - "crates/consensus/**"
+      - "crates/replication/consensus/**"
       - "crates/crypto/**"
       - "crates/storage/**"
       - "verus/**"

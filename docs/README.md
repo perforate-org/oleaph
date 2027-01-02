@@ -42,6 +42,7 @@ Each list says yes or no with an example, and tests compare it with the code.
 | [Live answers](live.md) | pages and programs that are sent an answer again whenever it changes |
 | [Oleaph ID](oleaph-id.md) | signing people in to your apps with passkeys |
 | [Oleaph Daemons](daemons.md) | bots and other programs that stay up |
+| [A model of your own](models.md) | a server of language models that apps can ask, whose answers are the same on every machine |
 | [Oleaph Storage](storage.md) | files over the S3 protocol |
 | [Oleaph Search](search-engine.md) | a search engine for JSON documents, on its own |
 

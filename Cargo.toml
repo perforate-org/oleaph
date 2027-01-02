@@ -18,7 +18,6 @@ members = [
     "crates/codec",
     "crates/codec/levels",
     "crates/codec/packed",
-    "crates/consensus",
     "crates/crypto",
     "crates/crypto/jobs",
     "crates/disk/*",
@@ -29,6 +28,7 @@ members = [
     "crates/procedures/*",
     "apps/id",
     "crates/meta",
+    "crates/models/*",
     "crates/net",
     "crates/node",
     "crates/replication/*",
@@ -73,6 +73,7 @@ oleaph-seal = { path = "crates/disk/seal" }
 oleaph-changes = { path = "crates/procedures/changes" }
 oleaph-deploy = { path = "crates/procedures/deploy" }
 oleaph-link = { path = "crates/procedures/link" }
+oleaph-canon = { path = "crates/models/canon" }
 oleaph-makings = { path = "crates/procedures/makings" }
 oleaph-keeper = { path = "crates/replication/keeper" }
 oleaph-program = { path = "crates/disk/program" }
@@ -82,7 +83,7 @@ oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
 oleaph-feed = { path = "crates/shard/feed" }
 oleaph-watches = { path = "crates/shard/watches" }
-oleaph-consensus = { path = "crates/consensus" }
+oleaph-consensus = { path = "crates/replication/consensus" }
 oleaph-beacon = { path = "crates/replication/beacon" }
 oleaph-bft = { path = "crates/replication/bft" }
 oleaph-cft = { path = "crates/replication/cft" }
@@ -157,6 +158,11 @@ oleaph-route = { path = "crates/search/route" }
 oleaph-words = { path = "crates/search/words" }
 # glev's model runtime: the embedding model and its late-interaction head.
 glev-infer = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39", features = ["tokenizer"] }
+# Language models: how each is told a conversation, in Jinja, and its tokens, as
+# `glev-infer` has them.
+minijinja = { version = "3.1", default-features = false, features = ["adjacent_loop_items", "builtins", "debug", "loop_controls", "macros", "preserve_order", "serde"] }
+minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }
+tokenizers = { version = "0.22.2", default-features = false, features = ["fancy-regex"] }
 # glev's router: the operation cards a question is routed among, and the
 # hybrid (feature reranker, n-gram student, static embedding) that picks one.
 glev-general-router = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
@@ -255,6 +261,11 @@ hickory-resolver = { version = "0.26.4", default-features = false, features = ["
 hyper = { version = "1.8", default-features = false, features = ["client", "http1", "http2", "server"] }
 # What PostgreSQL and its clients say, for `oleaph-follow`.
 bytes = "1.11"
+# What runs on GPUs.
+cc = "1.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false }
+objc2-metal = { version = "0.3", default-features = false }
 postgres-protocol = "0.6.13"
 fallible-iterator = "0.2"
 # Pooled connections to an S3 server elsewhere, over TLS.
@@ -485,6 +496,7 @@ opt-level = 3
 # goes through are worth all of it: a test of the queries takes half as long.
 [profile.dev.package]
 oleaph-bft.opt-level = 1
+oleaph-canon.opt-level = 3
 oleaph-cft.opt-level = 1
 oleaph-client.opt-level = 1
 oleaph-codec.opt-level = 1

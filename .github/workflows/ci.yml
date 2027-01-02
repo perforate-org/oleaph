@@ -797,6 +797,7 @@ jobs:
       lean: ${{ steps.paths.outputs.lean }}
       lattices: ${{ steps.paths.outputs.lattices }}
       licenses: ${{ steps.paths.outputs.licenses }}
+      models: ${{ steps.paths.outputs.models }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -811,7 +812,7 @@ jobs:
           any() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
           {
             # The crates with proofs, the proofs' setup, the dependencies.
-            echo "verus=$(any '^crates/(codec|consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
+            echo "verus=$(any '^crates/(codec|replication/consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
             # The proofs in Lean, and the model they follow runs of.
             echo "lean=$(any '^lean/|^specs/(dag|raft)/|^\.github/workflows/lean\.yml$')"
@@ -819,6 +820,7 @@ jobs:
             echo "lattices=$(any '^crates/crypto/|^vendor/|^Cargo\.lock$|^\.github/workflows/ci\.yml$')"
             # What the released programs and packages link, and may link.
             echo "licenses=$(any '(^|/)Cargo\.(lock|toml)$|(^|/)about\.(toml|hbs)$|^\.github/workflows/ci\.yml$')"
+            echo "models=$(any '^crates/models/canon/|^\.github/workflows/ci\.yml$')"
           } >> "$GITHUB_OUTPUT"
 
   # Members run on different processors, for which the crates that check
@@ -851,6 +853,49 @@ jobs:
         env:
           LATTICE_ROUNDS: 3000
         run: cargo test -p oleaph-crypto --test lattices --locked
+
+  # A model gives the same bits on every machine: the tests know them, and run
+  # on another kind of processor here, and on an Apple GPU. An NVIDIA GPU there is
+  # none, but what runs on one is built.
+  models:
+    name: models (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.models == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ARM, runner: ubuntu-24.04-arm }
+          - { name: Apple, runner: macos-15 }
+          - { name: NVIDIA, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: The bits of a model
+        if: matrix.name != 'NVIDIA'
+        run: cargo test -p oleaph-canon --locked
+      - name: What runs on an Apple GPU
+        if: matrix.name == 'Apple'
+        run: cargo clippy -p oleaph-canon -p oleaph-models --all-targets --locked
+      - name: Install CUDA's compiler
+        if: matrix.name == 'NVIDIA'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cuda"
+          "$RUNNER_TEMP/cuda/bin/pip" install --no-deps --require-hashes -r crates/models/canon/nvcc.txt
+          cuda="$(echo "$RUNNER_TEMP"/cuda/lib/python3*/site-packages/nvidia/cu13)"
+          {
+            echo "NVCC=$cuda/bin/nvcc"
+            echo "CUDA_LIB=$cuda/lib"
+            echo "CPATH=$cuda/include"
+          } >> "$GITHUB_ENV"
+      - name: What runs on an NVIDIA GPU
+        if: matrix.name == 'NVIDIA'
+        run: cargo clippy -p oleaph-canon -p oleaph-models --all-targets --features oleaph-models/nvidia --locked
 
   # A dependency under a license that is not accepted fails here, on the pull
   # request that brings it, and not when a release is made.
@@ -971,6 +1016,7 @@ jobs:
       - changes
       - lattices
       - licenses
+      - models
       - verus
       - lean
       - quint-verify

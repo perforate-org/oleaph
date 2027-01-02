@@ -1,0 +1,57 @@
+[package]
+name = "oleaph-canon"
+description = "Language models whose every bit is the same on every machine, so that the members of a committee can check each other's answers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+# Computes on an NVIDIA GPU. Building it takes `nvcc`, or what `NVCC` names.
+nvidia = []
+# Does on a processor what a GPU does, for the tests.
+emulated = ["dep:cc"]
+
+[dependencies]
+rayon.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSError", "NSString"] }
+objc2-metal = { workspace = true, features = [
+  "MTLAllocation",
+  "MTLBuffer",
+  "MTLCommandBuffer",
+  "MTLCommandEncoder",
+  "MTLCommandQueue",
+  "MTLComputeCommandEncoder",
+  "MTLComputePipeline",
+  "MTLDevice",
+  "MTLLibrary",
+  "MTLResource",
+  "MTLTypes",
+  "std",
+] }
+
+[build-dependencies]
+cc = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Itself, so that its tests have what stands in for a GPU.
+oleaph-canon = { path = ".", features = ["emulated"] }
+proptest.workspace = true
+tempfile.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["oleaph-canon"]
+
+[lints]
+workspace = true

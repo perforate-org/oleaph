@@ -33,6 +33,16 @@ ael.Component("crypto") {
     statement = "Signature keys and signatures, each tagged with the algorithm that made it."
 }
 
+ael.Component("canon") {
+    title = "Canonical models"
+    statement = "Language models computed with sums of whole numbers and single IEEE 754 operations in a fixed order, so that a text gives the same next token, and the same numbers on the way there, on every machine and whatever is read with it. Members of a bft shard can then check each other's answers."
+}
+
+ael.Component("models") {
+    title = "The server of models"
+    statement = "Answers requests in the form of OpenAI's API with a canonical model. What it does not know how to do is refused, so that an answer never depends on something the request did not say."
+}
+
 ael.Component("jobs") {
     title = "The tokens of CI jobs"
     statement = "Reads and checks the tokens that GitHub Actions and GitLab CI sign for their jobs, by the token, its issuer and the key alone, so that every member of a shard comes to the same answer. A repository is known by its number, never by its name. A publisher says which jobs may put versions of an app, and none of a pull request's may but of the app's stand-in."
@@ -572,6 +582,8 @@ impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
 impl.Bind(ref.component("levels")) { owns = [impl.glob("crates/codec/levels/**")] }
 impl.Bind(ref.component("packed")) { owns = [impl.glob("crates/codec/packed/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
+impl.Bind(ref.component("models")) { owns = [impl.glob("crates/models/serve/**")] }
+impl.Bind(ref.component("canon")) { owns = [impl.glob("crates/models/canon/**")] }
 impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {
     owns = [impl.glob("crates/crypto/**")]
@@ -609,7 +621,7 @@ impl.Bind(ref.component("storage")) { owns = [impl.glob("crates/storage/**")] }
 impl.Bind(ref.component("shard")) { owns = [impl.glob("crates/shard/**")] }
 impl.Bind(ref.component("feed")) { owns = [impl.glob("crates/shard/feed/**")] }
 impl.Bind(ref.component("watches")) { owns = [impl.glob("crates/shard/watches/**")] }
-impl.Bind(ref.component("consensus")) { owns = [impl.glob("crates/consensus/**")] }
+impl.Bind(ref.component("consensus")) { owns = [impl.glob("crates/replication/consensus/**")] }
 impl.Bind(ref.component("cft")) { owns = [impl.glob("crates/replication/cft/**")] }
 impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**")] }
 impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")] }

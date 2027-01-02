@@ -114,7 +114,6 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `crates/net` | the QUIC transport between nodes |
 | `crates/meta` | the meta shard |
 | `crates/shard`, `crates/storage` | the state of a shard, splits, versions, transactions |
-| `crates/consensus` | the interface of a replicated shard |
 | `crates/crypto`, `crates/codec` | keys and signatures; the binary encoding of files and messages |
 | `crates/codec/packed` | bytes compressed with LZ4 or Zstandard, as files and messages hold them |
 | `crates/crypto/jobs` | the tokens that GitHub Actions and GitLab CI sign for their jobs, and which of those jobs may put versions of an app |
@@ -123,9 +122,17 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 
 | Crate | What it does |
 | --- | --- |
+| `consensus` | the interface of a replicated shard |
 | `cft`, `raft` | the Raft core as a state machine without clock or I/O; replicas on top of it |
 | `bft` | the DAG consensus, its ledger, committees and checkpoints |
 | `keeper` | [copies](copies.md) of buckets and archives outside the cluster |
+
+`crates/models`:
+
+| Crate | What it does |
+| --- | --- |
+| `canon` | language models that give the same answer, to the bit, on every machine |
+| `serve` | the `oleaph-models` binary, which serves one of them with the API of OpenAI |
 
 `crates/disk`:
 

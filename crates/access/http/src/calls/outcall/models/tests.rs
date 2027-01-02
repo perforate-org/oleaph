@@ -78,7 +78,11 @@ fn a_model_is_asked_at_its_server_with_the_key_of_the_node() {
         let url = format!("https://api.example.com/v1{path}");
         asks(&format!("/v1{path}"), "claude", &url, Some(key));
     }
-    assert!(!format!("{:?}", models()).contains("secret"), "told nobody");
+    let told = format!("{:?}", models());
+    assert!(
+        told.contains("Key(..)") && !told.contains("secret"),
+        "told nobody: {told}"
+    );
 }
 
 #[test]
