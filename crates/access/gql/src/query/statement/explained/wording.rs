@@ -12,7 +12,7 @@ use leaph_sql::type_name;
 
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
-use crate::plan::expr::{Expr, Fold, Function, Labels, Order};
+use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Turns};
 use crate::plan::given::{NOW, USER};
 use crate::plan::looking::Alike;
 use crate::plan::window::Made;
@@ -154,7 +154,28 @@ impl<'c> Wording<'c> {
                 let (first, list) = (self.expr(first), self.expr(list));
                 format!("reduce(before = {first}, entry IN {list} | {next})")
             }
+            Expr::Iterated(turns) => self.iterated(turns),
         }
+    }
+
+    /// What `turns` come to.
+    fn iterated(&self, turns: &Turns) -> String {
+        let mut within = Self {
+            catalog: self.catalog,
+            held: self.held.clone(),
+        };
+        for (slot, number) in turns.slots.iter().zip(1_usize..) {
+            within.hold(*slot, format!("v{number}"));
+        }
+        let list = |exprs: &[Expr], by: &Self| {
+            let told = exprs.iter().map(|expr| by.expr(expr));
+            told.collect::<Vec<_>>().join(", ")
+        };
+        let (first, goes_on) = (list(&turns.first, self), within.expr(&turns.goes_on));
+        let steps = [&turns.steps, &turns.next].map(|exprs| list(exprs, &within));
+        let steps: Vec<_> = steps.into_iter().filter(|told| !told.is_empty()).collect();
+        let (steps, made) = (steps.join("; "), within.expr(&turns.made));
+        format!("iterate({first} WHILE {goes_on} | {steps} | {made})")
     }
 
     /// The same, where `slot` holds what `words` tell.

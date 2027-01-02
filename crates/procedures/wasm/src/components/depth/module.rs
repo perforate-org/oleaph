@@ -136,8 +136,7 @@ impl Writing {
             self.coming = *count;
             return Ok(());
         }
-        let of = |at| usize::try_from(at).map_err(|_| Uncounted::Torn);
-        let data = module.get(of(range.start)?..of(range.end)?);
+        let data = module.get(range);
         let data = data.ok_or(Uncounted::Torn)?;
         let _added = self.module.section(&RawSection { id, data });
         Ok(())
@@ -384,13 +383,13 @@ const fn begins_a_block(operator: &Operator<'_>) -> bool {
 /// are read of.
 struct Copied<'a> {
     bytes: &'a [u8],
-    from: u64,
+    from: usize,
 }
 
 impl<'a> Copied<'a> {
     /// What it declares ahead of its operators, which begin at `begins`, and
     /// one number more behind the locals that it has.
-    fn with_a_local(&self, begins: u64) -> Result<Vec<u8>, Uncounted> {
+    fn with_a_local(&self, begins: usize) -> Result<Vec<u8>, Uncounted> {
         let mut declared = BinaryReader::new(self.within(self.from..begins)?, 0);
         let groups = declared.read_var_u32()?;
         let mut code = Vec::with_capacity(self.bytes.len());
@@ -402,11 +401,8 @@ impl<'a> Copied<'a> {
     }
 
     /// The bytes at `range`.
-    fn within(&self, range: Range<u64>) -> Result<&'a [u8], Uncounted> {
-        let of = |at: u64| {
-            at.checked_sub(self.from)
-                .and_then(|at| usize::try_from(at).ok())
-        };
+    fn within(&self, range: Range<usize>) -> Result<&'a [u8], Uncounted> {
+        let of = |at: usize| at.checked_sub(self.from);
         let range = of(range.start).zip(of(range.end));
         range
             .and_then(|(start, end)| self.bytes.get(start..end))

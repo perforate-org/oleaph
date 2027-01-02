@@ -81,7 +81,7 @@ impl Weigh for Walk {
 
 impl Weigh for Row {
     fn weight(&self) -> usize {
-        Weigh::weigh_all(self.places()).saturating_add(size_of::<Self>())
+        Weigh::weigh_all(self).saturating_add(size_of::<Self>())
     }
 }
 

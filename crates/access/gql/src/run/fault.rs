@@ -245,6 +245,9 @@ pub enum Fault {
     /// Triggers that have one another called for longer than they may.
     #[error("stack depth limit exceeded: triggers call one another without an end")]
     TooDeep,
+    /// A loop that goes on for more turns than these.
+    #[error("a loop goes on for more than {0} turns")]
+    Endless(u32),
     /// More than there is memory for.
     #[error("the query takes more memory than there is for it")]
     Crowded,

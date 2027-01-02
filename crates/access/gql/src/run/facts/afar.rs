@@ -20,7 +20,7 @@ use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::GlobalVertexId;
 
 use crate::plan::{Along, Closing};
-use crate::row::Row;
+use crate::row::{Held, Row};
 
 const OUT: u8 = 0;
 const IN: u8 = 1;
@@ -123,7 +123,7 @@ impl Afar {
         let vertices: BTreeSet<_> = self.0.keys().map(|side| side.vertex).collect();
         let mut going: BTreeMap<(GlobalVertexId, u32), usize> = BTreeMap::new();
         for (step, row) in rows {
-            let there = row.filled().filter_map(|(_, held)| held.vertex());
+            let there = row.into_iter().filter_map(Held::vertex);
             for vertex in there.filter(|vertex| vertices.contains(vertex)) {
                 let count = going.entry((vertex, step)).or_default();
                 *count = count.saturating_add(1);
