@@ -250,5 +250,21 @@ target = "docs/tables.md#functions"
 quote = "`PERFORM` computes what a query gives for all of its rows, and keeps none of it."
 
 [[spec]]
+target = "docs/tables.md#functions"
+quote = "Where a step between `BEGIN` and `EXCEPTION` fails, the first `WHEN` that names the error says what to do instead."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "Variables keep what they had by then."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "The error says what it is by `SQLSTATE`, `SQLERRM` and `GET STACKED DIAGNOSTICS`, and `RAISE` alone raises it again:"
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "`GET DIAGNOSTICS n = ROW_COUNT` gives the number of rows of the last query."
+
+[[spec]]
 target = "docs/tables.md#triggers"
 quote = "What a trigger does in a loop is done for one row after another, if it writes anything."

@@ -152,6 +152,10 @@ cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_
 c2158295d0222477 crates/access/gql/tests/queries/declared/functions/after.rs triggers_have_others_called
 eac64af209d520cf crates/access/gql/tests/queries/declared/functions/after.rs triggers_without_an_end_are_stopped
 19d5d830acd82bf3 crates/access/gql/tests/queries/declared/functions/after.rs what_a_statement_returns_is_what_it_wrote
+c9524e9109e6bf9d crates/access/gql/tests/queries/declared/functions/errors.rs a_function_is_told_how_many_rows_there_were
+ee2de14ebd22461f crates/access/gql/tests/queries/declared/functions/errors.rs an_error_says_what_it_is
+ffdea8a7ef2d32a5 crates/access/gql/tests/queries/declared/functions/errors.rs the_first_that_names_an_error_says_what_to_do
+3fe1b5fd9ea4a34e crates/access/gql/tests/queries/declared/functions/errors.rs variables_keep_what_they_had
 478a92c99e7ea249 crates/access/gql/tests/queries/declared/functions/loops.rs a_loop_goes_through_rows_and_asks_for_others
 6dd273e2918c2bfb crates/access/gql/tests/queries/declared/functions/loops.rs a_trigger_does_something_again_and_again
 9d20dbd479a845d2 crates/access/gql/tests/queries/declared/functions/loops.rs loops_go_on_until_they_are_told_to_end
