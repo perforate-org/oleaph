@@ -460,9 +460,9 @@ fn a_call_that_a_daemon_makes_again_goes_on_with_the_answer() {
             .from_daemon(bot.clone(), Some(number))
     };
     let call = does("write count, pay, far said");
-    let makes = |pair: &mut Pair| {
-        let order = pair.order(0, &Command::Call(call.clone()), &[]);
-        pair.block(0, vec![order.clone()]).remove(0)
+    let makes = |shards: &mut Pair| {
+        let made = shards.order(0, &Command::Call(call.clone()), &[]);
+        shards.block(0, vec![made]).remove(0)
     };
     assert_eq!(pair.sides[0].recalled(&call), None, "nothing came yet");
     assert_eq!(makes(&mut pair), Settled::Awaiting);

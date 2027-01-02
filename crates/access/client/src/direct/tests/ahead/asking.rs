@@ -414,11 +414,14 @@ async fn a_client_s_call_is_owed_before_it_asks() {
     let ran = Direct::new(&pair).run_call(SpaceId::DEFAULT, &call).await;
     assert_eq!((ran, pair.asks.paid()), (Ok(replied(DONE)), 1));
     let sent = pair.sent.lock().clone();
-    let mut parts = sent.iter().filter_map(|(_, command)| match command {
-        Command::Ahead(ahead) => Some(ahead.call()),
-        _ => None,
+    let mut parts = sent.iter().filter_map(|(_, command)| {
+        if let Command::Ahead(ahead) = command {
+            Some(ahead.call().draw())
+        } else {
+            None
+        }
     });
-    assert!(parts.all(|call| call.draw().is_some()));
+    assert!(parts.all(|draw| draw.is_some()));
 }
 
 /// Keeps no results.
@@ -466,12 +469,13 @@ async fn one_that_looks_goes_on_once_both_shards_let_go() {
 #[tokio::test(start_paused = true)]
 async fn one_that_gives_up_lets_go_as_soon_as_it_may() {
     let pair = pair();
-    let takes = Duration::from_secs(25);
+    let (most, last) = (Duration::from_secs(24), Duration::from_secs(1));
+    let takes = most + last;
     *pair.asks.takes.lock() = takes;
     let (ann, bob) = join(
         tried(&pair, 1, &["write b1", "write z9", "pay", "write z1"]),
         async {
-            passes(takes - Duration::from_secs(1)).await;
+            passes(most).await;
             tried(&pair, 2, &["write b2", "write z1", "pay"]).await
         },
     )
