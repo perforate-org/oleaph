@@ -142,6 +142,26 @@ fn a_node_answers_s3_requests_with_the_keys_of_a_file() {
 }
 
 #[test]
+fn a_node_and_a_daemon_read_which_models_apps_ask_from_a_file() {
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let of_node = |line: &str| match parse(args(line)) {
+        Ok(Invocation::Run(settings)) => settings.models().map(Path::to_path_buf),
+        other => panic!("{other:?}"),
+    };
+    let lists = Some(PathBuf::from("lists"));
+    assert_eq!(of_node(&format!("{run} --models lists")), lists);
+    assert_eq!(of_node(run), None, "none unless asked");
+    let daemon = "daemon bot --dir c --charter r --discord-token t";
+    let of_daemon = |line: &str| match parse(args(line)) {
+        Ok(Invocation::Daemon(resident)) => resident.models().map(Path::to_path_buf),
+        other => panic!("{other:?}"),
+    };
+    let asks = format!("{daemon} --models lists -- node");
+    assert_eq!(of_daemon(&asks), lists);
+    assert_eq!(of_daemon(&format!("{daemon} -- node")), None);
+}
+
+#[test]
 fn a_node_embeds_with_the_model_its_digest_names() {
     let digest = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
     let Ok(Invocation::Run(settings)) = parse(args(&format!(

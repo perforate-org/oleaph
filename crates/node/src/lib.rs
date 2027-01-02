@@ -260,6 +260,14 @@ pub enum NodeError {
     /// The client that sends an app's outcalls could not be made.
     #[error(transparent)]
     Outcalls(#[from] oleaph_http::Unmade),
+    /// The file of the models that apps ask is wrong.
+    #[error("{}: {error}", path.display())]
+    Models {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        error: oleaph_http::BadModels,
+    },
     /// The model that embeds passages for search did not load.
     #[error("the embedder: {0}")]
     Embedder(#[from] oleaph_infer::LoadError),
@@ -635,7 +643,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut looks = rounds(errand::MOVES_EVERY);
     let mut reaps = Rounds::new(Chore::Reap, reap::EVERY);
     let sending = outcall::Sending::new(
-        oleaph_http::Sender::new(outcall::PATIENCE)?,
+        outcall::sender(settings.models())?,
         // A message or an answer may be handled across shards.
         within(&settings, me.clone(), (&store, &server), starts)?,
     );
@@ -1341,6 +1349,7 @@ async fn http(
             services(http.services())?,
         ),
         (Arc::clone(&views), Arc::clone(statements)),
+        outcall::sender(settings.models())?,
     )?;
     let way = oleaph_net::Way::Beside(server.near(settings.id()));
     let near = nearby(settings.id(), entries(settings, me), way.clone(), starts)?;

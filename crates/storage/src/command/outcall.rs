@@ -19,6 +19,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
 use oleaph_cow::Id;
 
+pub(crate) mod addressee;
 pub(crate) mod awaited;
 pub(crate) mod cause;
 pub(crate) mod daemon;

@@ -19,6 +19,31 @@ app.get("/all", async (c) => {
   return c.json(await Promise.all(answers.map((answer) => answer.text())));
 });
 
+// Gives up after `most` milliseconds, by a timer that nobody clears.
+app.get("/within", async (c) => {
+  const began = Date.now();
+  const hurry = new AbortController();
+  setTimeout(() => hurry.abort(), Number(c.req.query("most")));
+  let said = "answered";
+  try {
+    await fetch(`${c.req.query("at")}/x`, { signal: hurry.signal });
+  } catch (why) {
+    said = (why as Error).name;
+  }
+  return c.text(`${said} ${Date.now() - began}`);
+});
+
+// Asks again a second after it was sent away, as SDKs do.
+app.get("/again", async (c) => {
+  const began = Date.now();
+  let tries = 1;
+  while (!(await fetch(`${c.req.query("at")}/${tries}`)).ok) {
+    await new Promise((over) => setTimeout(over, 1000));
+    tries += 1;
+  }
+  return c.text(`${tries} ${Date.now() - began}`);
+});
+
 app.get("/refused", async (c) => {
   try {
     await fetch(`${c.req.query("at")}/x`);

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::super::{ANSWER_TIMEOUT, Console, daemon, key_of};
-use super::{WEB_GUEST, ask_for, committee_of_one, http, on_ledger, peer_of, took};
+use super::{GUEST, WEB_GUEST, ask_for, committee_of_one, http, on_ledger, peer_of, took};
 
 /// A request for a payment, which waits for its answer.
 struct Order {
@@ -80,7 +80,7 @@ fn started(dir: &std::path::Path, port: u16, more: &[&str]) -> (Console, String)
     let install = format!("install default web {WEB_GUEST}");
     let installs = "ok: default's shards install it";
     drop(ask_for(&mut console, &install, 1, installs));
-    let calls = format!("outcalls default 127.0.0.1:{port}");
+    let calls = format!("outcalls default 127.0.0.1:{port} models.internal");
     drop(ask_for(&mut console, &calls, 1, "ok"));
     // See `an_app_calls_out_where_its_space_lets_it_and_takes_the_answer`.
     console.after("keep");
@@ -228,6 +228,84 @@ fn an_app_that_a_daemon_calls_pays_too() {
     assert_eq!(buyer.said(), "409 taken");
     assert_eq!(asked.try_iter().count(), 0, "it paid once");
     drop(buyer);
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A model is no till: nobody waits for who asks it, even of what they wrote.
+//= docs/apps.md#ask-a-model
+//# A call that asks a model waits at most 5 minutes in all, and nothing else
+//# waits for it meanwhile.
+//= docs/apps.md#ask-a-model
+//# One server is asked once, by one node, and all replicas keep what the app
+//# makes of the answer.
+#[test]
+fn nobody_waits_for_who_asks_a_model() {
+    let (dir, lists) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (port, asked) = till();
+    let list = lists.path().join("models");
+    std::fs::write(&list, format!("tiny http://127.0.0.1:{port}/v1 secret\n")).unwrap();
+    let more = ["--models", list.to_str().unwrap()];
+    let (mut console, addr) = started(dir.path(), port, &more);
+    let question = r#"{"model":"tiny","messages":[]}"#;
+    thread::scope(|all| {
+        let asking = all.spawn(|| http(&addr, "POST", "/default/web/ask/1", question));
+        let order = orders(&asked, 1);
+        let head = order.first().unwrap().asked.to_ascii_lowercase();
+        let path = "post /v1/chat/completions http/1.1\r\n";
+        assert!(head.starts_with(path), "{head}");
+        assert!(head.contains("authorization: bearer secret\r\n"), "{head}");
+        assert!(head.ends_with(&format!("\r\n\r\n{question}")), "{head}");
+        let wrote = http(&addr, "POST", "/default/web/notes/1/0", "meanwhile");
+        assert!(wrote.ends_with("\r\n\r\nkept"), "{wrote}");
+        order.into_iter().for_each(Order::pay);
+        let answer = asking.join().unwrap();
+        assert!(answer.ends_with("\r\n\r\npaid"), "{answer}");
+    });
+    assert_eq!(asked.try_iter().count(), 0, "it is asked once");
+
+    // What is sent after the call goes the same way.
+    let install = format!("install default shop {GUEST}");
+    let installs = "ok: default's shards install it";
+    drop(ask_for(&mut console, &install, 1, installs));
+    let fetch = "/default/shop/fetch?key=k&arg=http://models.internal/v1/models";
+    let sent = super::http_until(&mut console, (&addr, "POST", fetch), "HTTP/1.1 200 ");
+    assert!(sent.ends_with("\r\n\r\nasked"), "{sent}");
+    assert_eq!(taken(&mut console, &addr, "default"), LISTED);
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What the app `shop` of `space` was told of the models.
+fn taken(console: &mut Console, addr: &str, space: &str) -> String {
+    let mut taken = String::new();
+    let came = console.rounds_until("send", |_| {
+        taken = http(addr, "POST", &format!("/{space}/shop/take?key=k"), "");
+        taken.contains("\r\n\r\nctx ")
+    });
+    assert!(came, "{taken}");
+    let (_, body) = taken.split_once("\r\n\r\n").unwrap();
+    body.to_owned()
+}
+
+const LISTED: &str = "ctx 200 {\"data\":[{\"created\":0,\"id\":\"tiny\",\"object\":\"model\",\
+    \"owned_by\":\"oleaph\"}],\"object\":\"list\"}";
+
+/// Members that each asked would be told different things.
+//= docs/apps.md#ask-a-model
+//# In a `bft` space the handler gets `Forbidden`.
+#[test]
+fn an_app_on_a_bft_space_asks_no_model_yet() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (mut console, addr, charter) = committee_of_one(dir.path(), keys);
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = on_ledger(ours, &["install", "shop", GUEST]);
+    assert_eq!(installed, took("shop", GUEST));
+    let (done, said) = on_ledger(ours, &["outcalls", "models.internal"]);
+    assert!(done, "{said}");
+    let fetch = "/ledger/shop/fetch?key=k&arg=http://models.internal/v1/models";
+    let sent = http(&addr, "POST", fetch, "");
+    assert!(sent.ends_with("\r\n\r\nasked"), "{sent}");
+    assert_eq!(taken(&mut console, &addr, "ledger"), "ctx Forbidden");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

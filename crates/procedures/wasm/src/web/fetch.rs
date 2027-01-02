@@ -1,10 +1,15 @@
-//! The HTTP requests that a handler sends and awaits itself.
+//! The HTTP requests that a handler sends and awaits itself, and the moments
+//! that it waits for.
 //!
 //! None is sent from here. A request whose answer the call carries is
 //! answered with that; any other is never answered, and once the handler can
 //! do nothing but wait, the call stops and says which ones it wants.
+//!
+//! Nobody waits for a moment either. The handler's clock stands still while it
+//! has anything to do, and then moves on to what comes first: an answer, at
+//! the moment that it came at, or a moment that the handler waits for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,6 +45,8 @@ struct Inner {
     /// In the order that their bodies ended in.
     asking: Asking,
     clock: Arc<AtomicU64>,
+    /// The moments to come that the handler waits for.
+    moments: BTreeSet<u64>,
     /// How many requests the handler sent.
     count: usize,
     /// By the number of the future that the handler has of each.
@@ -128,14 +135,65 @@ impl Inner {
         moved
     }
 
-    /// Whether the request of this `number` has its answer. If not, `context`
-    /// is woken once anything moved.
+    /// What the handler's clock reads, in nanoseconds since the Unix epoch.
+    fn now(&self) -> u64 {
+        self.clock.load(Ordering::Relaxed)
+    }
+
+    /// Whether the request of this `number` has its answer by now. If not,
+    /// `context` is woken once anything moved.
     fn answered(&mut self, number: u32, context: &Context<'_>) -> Poll<()> {
-        if let Some(Sent::Writing(..) | Sent::Awaiting) = self.sent.get(&number) {
-            self.waiting.push(context.waker().clone());
-            return Poll::Pending;
+        let there = match self.sent.get(&number) {
+            Some(Sent::Writing(..) | Sent::Awaiting) => false,
+            Some(Sent::Answered(at, _)) => *at <= self.now(),
+            None => true,
+        };
+        self.once(there, context)
+    }
+
+    /// Whether `moment` came. If not, `context` is woken once anything moved.
+    fn came(&mut self, moment: Option<u64>, context: &Context<'_>) -> Poll<()> {
+        let came = moment.is_some_and(|moment| moment <= self.now());
+        if !came {
+            self.moments.extend(moment);
         }
-        Poll::Ready(())
+        self.once(came, context)
+    }
+
+    fn once(&mut self, there: bool, context: &Context<'_>) -> Poll<()> {
+        if there {
+            return Poll::Ready(());
+        }
+        self.waiting.push(context.waker().clone());
+        Poll::Pending
+    }
+
+    /// When the first answer came that the handler has not heard of yet.
+    fn next_answer(&self) -> Option<u64> {
+        let now = self.now();
+        let came = self.sent.values().filter_map(|sent| match sent {
+            Sent::Answered(at, _) if *at > now => Some(*at),
+            _ => None,
+        });
+        came.min()
+    }
+
+    /// See [`Fetching::passes`].
+    fn passes(&mut self) -> Result<(), Option<Wanted>> {
+        let answer = self.next_answer();
+        // What happens before an answer that is yet to be asked for is not known.
+        if answer.is_none()
+            && let Some(wanted) = self.asking.wanted()
+        {
+            return Err(Some(wanted));
+        }
+        let moment = self.moments.first().copied();
+        let next = answer.into_iter().chain(moment).min().ok_or(None)?;
+        let _before = self.clock.fetch_max(next, Ordering::Relaxed);
+        // Whoever still waits for a moment says so again.
+        self.moments.clear();
+        self.waiting.drain(..).for_each(Waker::wake);
+        Ok(())
     }
 }
 
@@ -144,6 +202,7 @@ impl Fetching {
         Self(Arc::new(Mutex::new(Inner {
             asking: Asking::new(answers),
             clock,
+            moments: BTreeSet::new(),
             count: 0,
             sent: BTreeMap::new(),
             waiting: Vec::new(),
@@ -160,9 +219,31 @@ impl Fetching {
         self.inner().moves(context)
     }
 
-    /// The requests whose answers the call does not carry, if there are any.
-    pub(crate) fn wanted(&self) -> Option<Wanted> {
-        self.inner().asking.wanted()
+    /// Moves the clock of a handler that can do nothing but wait to what comes
+    /// first: an answer, or a moment that it waits for.
+    ///
+    /// # Errors
+    ///
+    /// The requests whose answers the call does not carry, where one of them
+    /// may come first, and `None` where the handler waits for nothing that comes.
+    pub(crate) fn passes(&self) -> Result<(), Option<Wanted>> {
+        self.inner().passes()
+    }
+
+    /// What becomes ready `nanos` from now.
+    pub(super) fn after(self, nanos: u64) -> Moment {
+        let moment = self.inner().now().checked_add(nanos);
+        Moment(self, moment)
+    }
+}
+
+/// Waits until a moment comes, which none past the last one does.
+pub(super) struct Moment(Fetching, Option<u64>);
+
+#[wasmtime_wasi::async_trait]
+impl Pollable for Moment {
+    async fn ready(&mut self) {
+        std::future::poll_fn(|context| self.0.inner().came(self.1, context)).await;
     }
 }
 

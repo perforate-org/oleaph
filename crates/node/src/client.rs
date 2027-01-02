@@ -523,6 +523,7 @@ impl Serving {
         open: BTreeSet<(Door, SpaceName)>,
         (records, services): (Records, oleaph_publish::Web),
         (views, statements): (Arc<Views>, Arc<Statements>),
+        sender: oleaph_http::Sender,
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
@@ -532,10 +533,7 @@ impl Serving {
             intake: Intake::new(records, services),
             views,
             statements,
-            outside: oleaph_http::Outside::new(
-                oleaph_http::Sender::new(crate::chores::outcall::PATIENCE)
-                    .map_err(std::io::Error::other)?,
-            ),
+            outside: oleaph_http::Outside::new(sender),
             remote: None,
         })
     }
@@ -1758,6 +1756,7 @@ mod tests {
             BTreeSet::new(),
             (records, oleaph_publish::Web::new().unwrap()),
             (Arc::default(), statements),
+            crate::chores::outcall::sender(None).unwrap(),
         );
         let apps = Apps::new(client, serving.unwrap());
 

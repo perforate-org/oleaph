@@ -369,8 +369,7 @@ fn served<R>(
         }
         let fetching = fetching.as_ref().ok_or(Ran::Refused(Refused::Stalled))?;
         if !fetching.moves(&mut context) {
-            let wanted = fetching.wanted();
-            return Err(wanted.map_or(Ran::Refused(Refused::Stalled), Ran::Wants));
+            fetching.passes().map_err(Ran::waits)?;
         }
     }
 }
@@ -582,6 +581,12 @@ impl Ran {
         }
     }
 
+    /// What a call came to that does nothing but wait, for `wanted` if for
+    /// anything that comes.
+    fn waits(wanted: Option<Wanted>) -> Self {
+        wanted.map_or(Self::Refused(Refused::Stalled), Self::Wants)
+    }
+
     /// What it said: the reply, or why it failed.
     fn said(self) -> Vec<u8> {
         match self {
@@ -611,9 +616,6 @@ fn trapped(error: &wasmtime::Error) -> String {
         Some(_) if is_too_deep(error) => "ERR the procedure called too deep".to_owned(),
         Some(Trap::OutOfFuel) => "ERR the procedure ran out of fuel".to_owned(),
         Some(trap) => format!("ERR the procedure trapped: {trap}"),
-        None if error.is::<web::Waited>() => {
-            "ERR the handler waited on the clock, which stands still in a call".to_owned()
-        }
         None => "ERR the procedure could not be instantiated".to_owned(),
     }
 }

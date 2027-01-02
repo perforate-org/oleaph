@@ -29,6 +29,7 @@ pub(crate) struct Paying<'call> {
     number: RequestId,
     /// What sends its requests, if anything does.
     fetching: Option<Fetching<'call>>,
+    /// Until when it may wait for others, unless its requests say.
     until: Deadline,
     asking: Asking,
     /// The shards that may hold something for it.
@@ -76,13 +77,12 @@ impl<'call> Paying<'call> {
         fetching: Option<Fetching<'call>>,
         now: Deadline,
     ) -> Self {
-        let until = fetching.as_ref().map(Fetching::until);
         let held = fetching.as_ref().and_then(Fetching::stopped_on);
         Self {
             call: call.clone(),
             number,
             fetching,
-            until: until.unwrap_or_else(|| now.after(LASTS)),
+            until: now.after(LASTS),
             asking: Asking::AtOnce,
             held: held.into_iter().collect(),
             paid_for: None,
@@ -105,6 +105,12 @@ impl<'call> Paying<'call> {
     pub(crate) fn outlives(&self, error: &Error, now: Deadline) -> bool {
         let fetching = self.fetching.as_ref();
         fetching.is_some_and(|fetching| fetching.outlives(error, now))
+    }
+
+    /// Until when it may wait for others.
+    fn until(&self) -> Deadline {
+        let fetching = self.fetching.as_ref();
+        fetching.map_or(self.until, Fetching::until)
     }
 
     /// How its next run waits for others.
@@ -166,7 +172,7 @@ impl<'call> Paying<'call> {
         shards: &impl Shards,
         others: &[(ShardId, RequestId)],
     ) -> Result<(), Error> {
-        let Some((shard, other)) = others.first().filter(|_| shards.now() < self.until) else {
+        let Some((shard, other)) = others.first().filter(|_| shards.now() < self.until()) else {
             return Err(Error::Contended);
         };
         match self.caller().1 {

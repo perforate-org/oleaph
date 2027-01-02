@@ -208,18 +208,18 @@ fn a_handler_that_draws_where_there_is_nothing_yet_comes_to_nothing() {
 }
 
 #[test]
-fn a_handler_that_waits_on_the_clock_fails() {
+fn a_handler_that_waits_on_the_clock_finds_it_moved_on() {
     let mut state = installed();
-    assert_eq!(
-        visit(&mut state, (2, 1_000), (Method::Get, "/sleep", "")),
-        Interpreted::Failed(
-            b"ERR the handler waited on the clock, which stands still in a call".to_vec()
-        )
-    );
+    assert_eq!(get(&mut state, 2, "/sleep"), (200, "1s".to_owned()));
     assert_eq!(
         get(&mut state, 3, "/wait-now"),
         (200, "waited".to_owned()),
         "a wait for the moment that stands, or for no time, is over at once"
+    );
+    assert_eq!(
+        visit(&mut state, (4, 1_000), (Method::Get, "/for-good", "")),
+        Interpreted::Failed(b"ERR the procedure waited on nothing".to_vec()),
+        "a moment past the last one never comes"
     );
 }
 
@@ -390,7 +390,7 @@ fn a_handler_says_the_cards_of_its_procedures() {
 }
 
 #[test]
-fn a_handlers_procedure_that_waits_on_the_clock_fails() {
+fn a_handlers_procedure_that_waits_on_the_clock_finds_it_moved_on() {
     let mut state = installed();
     let wait = Call::app(web(), b"wait".to_vec(), Vec::new(), Vec::new());
     let outcome = state
@@ -403,12 +403,7 @@ fn a_handlers_procedure_that_waits_on_the_clock_fails() {
     let Outcome::Called { reply, .. } = outcome else {
         panic!("not called: {outcome:?}");
     };
-    assert_eq!(
-        reply,
-        Interpreted::Failed(
-            b"ERR the handler waited on the clock, which stands still in a call".to_vec()
-        )
-    );
+    assert_eq!(reply, Interpreted::Replied(b"waited".to_vec()));
 }
 
 fn posts(target: &str, body: &str) -> Call {
@@ -461,6 +456,22 @@ fn what_a_handler_sends_at_once_is_asked_for_at_once() {
         let came = rounds::served((&mut installed(), 2), &urls(first), echoed);
         assert_eq!(came.said(), (200, "got both got both".to_owned()));
         assert_eq!(came.counts(), [count], "the same one twice is two");
+    }
+}
+
+#[test]
+fn a_moment_that_a_handler_waits_for_comes_in_its_turn_among_the_answers() {
+    // Each answer comes a quarter of a second after the one before.
+    for (most, said, counts) in [
+        (100, "0 at 100ms", vec![1]),
+        (400, "1 at 400ms", vec![1, 1]),
+        (700, "2 at 700ms", vec![1, 1, 1]),
+        (751, "3 at 750ms", vec![1, 1, 1]),
+    ] {
+        let call = posts(&format!("/within/{most}"), "http://till/pay");
+        let came = rounds::served((&mut installed(), 2), &call, echoed);
+        assert_eq!(came.said(), (200, said.to_owned()));
+        assert_eq!(came.counts(), counts, "{most}");
     }
 }
 

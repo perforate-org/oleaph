@@ -7,6 +7,7 @@ use axum::extract::Path;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_procedure::{Call, Card, Every, Failed, Fired, Map, Procedures, Raw, Timer, handling};
@@ -66,7 +67,11 @@ fn drawn() -> Result<String, StatusCode> {
     let held = DRAWN.map(|key| handling().get(&counts(), &Raw::new(key)));
     let [one, other] = held.map(|held| held.map(Option::unwrap_or_default));
     let failed = |_| StatusCode::INTERNAL_SERVER_ERROR;
-    Ok(format!("{} {}", one.map_err(failed)?, other.map_err(failed)?))
+    Ok(format!(
+        "{} {}",
+        one.map_err(failed)?,
+        other.map_err(failed)?
+    ))
 }
 
 /// The notes of `whose` that `query` finds, best first, a line each, or why
@@ -168,7 +173,7 @@ impl Procedures for Replies {
                 update.publish("room", format!("rang {sum}"))?;
                 Ok([context, format!(" {sum}").into_bytes()].concat())
             }
-            // Waits on the clock, which stands still.
+            // Waits on the clock, which moves on for it.
             "wait" => {
                 wasip2::clocks::monotonic_clock::subscribe_duration(1).block();
                 Ok(b"waited".to_vec())
@@ -220,6 +225,16 @@ async fn posted(url: &str, body: String) -> Result<String, StatusCode> {
     }
 }
 
+/// What a model answers to `question`, which is written down before it is asked,
+/// and then its answer over it.
+async fn tells(line: u64, question: String) -> Result<String, StatusCode> {
+    let _wrote = wrote((line, 0), &question)?;
+    let url = "http://models.internal/v1/chat/completions";
+    let answer = posted(url, question).await?;
+    let _wrote = wrote((line, 0), &answer)?;
+    Ok(answer)
+}
+
 /// Buys the seat `seat` with the server at `url`, by a number drawn for it,
 /// unless somebody has the seat.
 async fn buys(seat: u64, url: String) -> Result<String, (StatusCode, String)> {
@@ -246,6 +261,24 @@ async fn bulk(len: usize, url: String) -> Result<String, StatusCode> {
     let said = posted(&url, "x".repeat(len)).await?;
     let now = wasip2::clocks::monotonic_clock::now();
     Ok(format!("{said} at {now}"))
+}
+
+/// How many of three orders, the next once the last was answered, the server at
+/// `url` answers before `most` milliseconds are over, and when that is.
+async fn within(most: u64, url: &str) -> String {
+    let answered = AtomicU8::new(0);
+    let orders = async {
+        for _ in 0..3 {
+            let _said = posted(url, "within".to_owned()).await;
+            let _before = answered.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let over = async {
+        wstd::task::sleep(Duration::from_millis(most).into()).await;
+    };
+    futures_lite::future::or(orders, over).await;
+    let now = Duration::from_nanos(wasip2::clocks::monotonic_clock::now());
+    format!("{} at {now:?}", answered.load(Ordering::Relaxed))
 }
 
 /// What two servers at `urls`, a line each, answer when asked at once.
@@ -325,15 +358,21 @@ fn main() -> Router {
                 format!("{bytes:02x?}")
             }),
         )
-        .route(
-            "/draw",
-            get(|| async { drawn() }).post(|| async { drew() }),
-        )
+        .route("/draw", get(|| async { drawn() }).post(|| async { drew() }))
         .route(
             "/sleep",
             get(|| async {
+                let began = SystemTime::now();
                 wstd::task::sleep(Duration::from_secs(1).into()).await;
-                "slept"
+                let slept = SystemTime::now().duration_since(began);
+                slept.map_or_else(|_| "back".to_owned(), |slept| format!("{slept:?}"))
+            }),
+        )
+        .route(
+            "/for-good",
+            get(|| async {
+                wasip2::clocks::monotonic_clock::subscribe_duration(u64::MAX).block();
+                "over"
             }),
         )
         .route(
@@ -397,9 +436,21 @@ fn main() -> Router {
             }),
         )
         .route(
+            "/ask/{line}",
+            axum::routing::post(|Path(line): Path<u64>, question: String| async move {
+                tells(line, question).await
+            }),
+        )
+        .route(
             "/bulk/{len}",
             axum::routing::post(|Path(len): Path<usize>, url: String| async move {
                 bulk(len, url).await
+            }),
+        )
+        .route(
+            "/within/{most}",
+            axum::routing::post(|Path(most): Path<u64>, url: String| async move {
+                within(most, &url).await
             }),
         )
         .route(

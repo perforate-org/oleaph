@@ -114,10 +114,11 @@ In a `bft` space the charter says which callers are taken, not the last two opti
 | `--charter <charter>` | a `bft` space, a registry or a directory that the node keeps no replica of (repeat) |
 | `--founding <n>` | how many shards a [directory](shared-shards.md#give-a-space-a-shard-of-its-own) may have the node start |
 
-### Search, metrics and the console
+### Models, metrics and the console
 
 | Option | What it does |
 | --- | --- |
+| `--models <file>` | the models that [apps may ask](apps.md#ask-a-model), one on each line: `<name> <url> [<key>]` |
 | `--embedder <sha256>=<path>` | the model that finds passages [by meaning](search.md), and nodes of a graph [by their texts](queries.md#what-is-nearest-to-something) |
 | `--reranker <sha256>=<path>` | the model that orders the best results again |
 | `--judge <sha256>=<path>` | the decision model, a GGUF file, for searches that are `judged` |

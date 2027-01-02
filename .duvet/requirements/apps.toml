@@ -449,6 +449,34 @@ quote = "A call that would add more fails with `429` and writes nothing."
 target = "docs/apps.md#ask-a-daemon"
 quote = "A request may take 128 KiB with its headers, and a response 1 MiB."
 
+[[spec]]
+target = "docs/apps.md#ask-a-model"
+quote = "An app asks the models that its nodes reach at `http://models.internal/v1`"
+
+[[spec]]
+target = "docs/apps.md#ask-a-model"
+quote = "The node finds the server by the `model` in the body, and sends it its key in place of the app's."
+
+[[spec]]
+target = "docs/apps.md#ask-a-model"
+quote = "One server is asked once, by one node, and all replicas keep what the app makes of the answer."
+
+[[spec]]
+target = "docs/apps.md#ask-a-model"
+quote = "In a `bft` space the handler gets `Forbidden`."
+
+[[spec]]
+target = "docs/apps.md#ask-a-model"
+quote = "Nothing else of the server is open to them."
+
+[[spec]]
+target = "docs/apps.md#ask-a-model"
+quote = "A call that asks a model waits at most 5 minutes in all, and nothing else waits for it meanwhile."
+
+[[spec]]
+target = "docs/apps.md#ask-a-model"
+quote = "once it has sent another server a `POST` it waits at most 30 seconds more."
+
 [[todo]]
 target = "docs/apps.md#ask-a-daemon"
 quote = "A request may take 128 KiB with its headers, and a response 1 MiB."

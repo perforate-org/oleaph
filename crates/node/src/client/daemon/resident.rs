@@ -64,7 +64,7 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     let name = resident.daemon();
     let board = OleaphBoard::new(Arc::clone(&shards), space, name, runtime.clone());
     let lease = OleaphLease::new(Arc::clone(&shards), space, name, runtime.clone());
-    let sender = oleaph_http::Sender::new(crate::chores::outcall::PATIENCE)?;
+    let sender = crate::chores::outcall::sender(resident.models())?;
     let mut plot = OleaphPlot::new(Arc::clone(&shards), space, name, runtime)
         .claimed_with(&lease)
         .sending(Arc::new(oleaph_http::Outside::new(sender)));

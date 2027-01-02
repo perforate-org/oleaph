@@ -131,6 +131,7 @@ pub(in crate::args) fn search(
         keeper: None,
         embedder,
         reranker,
+        models: None,
         judge: None,
         waiting: Waiting::Asleep,
         archive: None,
