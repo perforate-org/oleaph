@@ -275,8 +275,8 @@ lately stay on disk alone. They come back as they are read.
 What a shard wrote lately stays in memory until the disk holds it in the files of its keys. In a
 `cft` space, once the disks of most of its replicas are behind with that, its leader takes writes
 more slowly. Writes then wait a little longer each, and the memory of the nodes stays within bounds.
-So it does while its own disk is behind. Another slow disk among
-three slows nobody down: its replica takes less at a time, and catches up later.
+So it does while its own disk is behind. Another slow disk among three slows nobody down: its
+replica takes less at a time, and catches up later.
 
 ## Spaces
 
