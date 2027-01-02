@@ -16,19 +16,19 @@ use leaph_gql::ast::{ListQuantifier, ValueType};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql_eval::attempt::attempted;
 use leaph_gql_eval::part::part_of;
-use leaph_gql_eval::postgres::SessionZone;
+use leaph_gql_eval::postgres::{SessionZone, remade};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
 
-use self::turning::{After, Toil, turned};
+use self::turning::{After, Grown, Toil, lengthened, turned};
 use super::facts::Facts;
 use super::facts::held::Want;
 use super::fault::Fault;
 use crate::plan::Slot;
-use crate::plan::expr::{Expr, Function, Labels, Property, Turns};
+use crate::plan::expr::{Expr, Function, Labels, Property, Turn, Turns, is_in_place};
 use crate::row::element::{Edge, Element, Owner};
-use crate::row::{Held, Row};
+use crate::row::{Held, Part, Row};
 use crate::run::facts::gathered::weight::Weigh;
 use oleaph_shares::{Full, Lease};
 
@@ -266,7 +266,7 @@ impl<'f> Sight<'f> {
         else {
             return Ok(None);
         };
-        let Held::Value(Value::List(entries)) = row.held(*slot) else {
+        let Part::Value(Value::List(entries)) = row.held(*slot).part() else {
             return Ok(None);
         };
         let place = self.eval(place, row)?;
@@ -318,14 +318,17 @@ impl<'f> Sight<'f> {
         let others = turns.slots.get(turns.first.len()..).unwrap_or_default();
         while self.holds(&turns.goes_on, &row)? == Some(true) {
             self.toil.turn()?;
+            let mut grown = Grown::default();
             for (slot, step) in others.iter().zip(&turns.steps) {
-                let value = self.eval(step, &row)?;
+                let held = (&*turns.slots, &*weights);
+                let (value, weight) = self.step(held, step, &grown, &mut row)?;
+                grown.note(*slot, weight);
                 row.put(*slot, value);
             }
             let after = turns.slots.iter().zip(&turns.next);
             let after = after.map(|(slot, next)| self.after(*slot, next, &row));
             let after = after.collect::<Result<_, _>>()?;
-            turned(&turns.slots, after, &mut row, &mut weights);
+            turned((&turns.slots, &grown), after, &mut row, &mut weights);
             lease.hold(weights.iter().copied().fold(0, usize::saturating_add))?;
             // What is made of something that is not known may go on for good.
             if self.is_short() {
@@ -335,11 +338,60 @@ impl<'f> Sight<'f> {
         self.eval(&turns.made, &row)
     }
 
-    /// What becomes of what lies in `slot` of `row` if `next` says it.
-    fn after(&self, slot: Slot, mut next: &Expr, row: &Row) -> Result<After, Fault> {
+    /// What `turn` comes to, and what it weighs if that is known, where what lies in `slots` is of
+    /// these `weights` and what this turn made has `grown`.
+    fn step(
+        &self,
+        (slots, weights): (&[Slot], &[usize]),
+        turn: &Turn,
+        grown: &Grown,
+        row: &mut Row,
+    ) -> Result<(Held, Option<usize>), Fault> {
+        let Some(from) = turn.spends else {
+            return Ok((self.eval(&turn.value, row)?.into(), None));
+        };
+        let place = slots.iter().position(|slot| *slot == from);
+        let weight = place.and_then(|place| weights.get(place)).copied();
+        self.spending((from, grown.of(from).or(weight)), &turn.value, row)
+    }
+
+    /// What `step` comes to, which is the last that reads the array in the place `from` of `row`,
+    /// and what it weighs if that is known as `weight` of the array: where it is that array or
+    /// more of it, it is taken from there.
+    fn spending(
+        &self,
+        (from, weight): (Slot, Option<usize>),
+        step: &Expr,
+        row: &mut Row,
+    ) -> Result<(Held, Option<usize>), Fault> {
+        let step = self.leaf(step, row)?;
+        if step.is_bound(from) {
+            return Ok((row.take(from), weight));
+        }
+        if let Expr::Apply(Function::Postgres(function), arguments) = step
+            && is_in_place(*function)
+            && let Some((first, others)) = arguments.split_first()
+            && first.is_bound(from)
+        {
+            let others = self.each(others, row)?;
+            let array = Value::from(row.take(from));
+            let weight = weight.and_then(|weight| lengthened(&array, *function, &others, weight));
+            return Ok((remade(*function, array, &others)?.into(), weight));
+        }
+        Ok((self.eval(step, row)?.into(), None))
+    }
+
+    /// What `next` comes to be for `row`, if that is one of several for what is true of it.
+    fn leaf<'e>(&self, mut next: &'e Expr, row: &Row) -> Result<&'e Expr, Fault> {
         while let Expr::Case(cases, otherwise) = next {
             next = self.chosen_of(cases, row)?.unwrap_or(otherwise);
         }
+        Ok(next)
+    }
+
+    /// What becomes of what lies in `slot` of `row` if `next` says it.
+    fn after(&self, slot: Slot, next: &Expr, row: &Row) -> Result<After, Fault> {
+        let next = self.leaf(next, row)?;
         After::of(slot, next).map_or_else(|| Ok(After::Made(self.eval(next, row)?)), Ok)
     }
 
@@ -459,21 +511,21 @@ impl<'f> Sight<'f> {
 
     /// The `property` of `of`.
     fn property(&self, of: &Expr, property: &Property, row: &Row) -> Result<Value, Fault> {
-        match &*self.part(of, row)? {
-            Held::Element(element) => {
+        match self.part(of, row)?.part() {
+            Part::Element(element) => {
                 let owner = element.owner().ok_or(Fault::NoProperties)?;
                 self.kept(owner, property)
             }
-            Held::Value(Value::Null) => Ok(Value::Null),
-            Held::Value(Value::Record(fields)) => {
+            Part::Value(Value::Null) => Ok(Value::Null),
+            Part::Value(Value::Record(fields)) => {
                 let named = fields.iter().find(|(name, _)| **name == *property.name);
                 Ok(named.map_or(Value::Null, |(_, value)| value.clone()))
             }
-            Held::Value(Value::Json(whole)) => {
+            Part::Value(Value::Json(whole)) => {
                 let field = whole.root().field(&property.name);
                 Ok(field.map_or(Value::Null, |field| Value::Json(field.to_json())))
             }
-            Held::Value(value) => {
+            Part::Value(value) => {
                 part_of(value, &property.name).map_or(Err(Fault::NoProperties), |part| Ok(part?))
             }
         }
@@ -494,15 +546,15 @@ impl<'f> Sight<'f> {
 
     /// Whether `of` has `labels`.
     fn labeled(&self, of: &Expr, labels: &Labels, row: &Row) -> Result<Value, Fault> {
-        match &*self.part(of, row)? {
-            Held::Value(Value::Null) => Ok(Value::Null),
-            Held::Element(Element::Node(vertex)) => {
+        match self.part(of, row)?.part() {
+            Part::Value(Value::Null) => Ok(Value::Null),
+            Part::Element(Element::Node(vertex)) => {
                 Ok(Value::Bool(labels.fit_node(self.labels(*vertex)?)))
             }
-            Held::Element(Element::Edge(edge)) => {
+            Part::Element(Element::Edge(edge)) => {
                 Ok(Value::Bool(labels.fit_edge(self.label(*edge)?)))
             }
-            Held::Element(_) | Held::Value(_) => Err(Fault::NoLabels),
+            Part::Element(_) | Part::Value(_) => Err(Fault::NoLabels),
         }
     }
 }

@@ -207,7 +207,12 @@ impl From<&Misroutine> for State {
             Misroutine::Unset(_) => Self::NoValue,
             Misroutine::Language(_) | Misroutine::NoSuch(_) => Self::NoSetting,
             Misroutine::NoField { .. } => Self::UndefinedColumn,
-            Misroutine::Defaulted { .. } => Self::Mistyped,
+            Misroutine::Defaulted { .. }
+            | Misroutine::Given { .. }
+            | Misroutine::NoSet(_)
+            | Misroutine::Set
+            | Misroutine::Told
+            | Misroutine::NoComposite => Self::Mistyped,
             _ => Self::InvalidFunction,
         }
     }

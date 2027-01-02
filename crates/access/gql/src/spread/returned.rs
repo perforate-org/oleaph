@@ -41,8 +41,9 @@ fn passed(expr: &Expr) -> BTreeSet<Slot> {
             places
         }
         Expr::Iterated(turns) => {
-            let parts = [&turns.first, &turns.steps, &turns.next];
-            let parts = parts.into_iter().flatten().chain([&turns.made]);
+            let parts = [&turns.first, &turns.next].into_iter().flatten();
+            let steps = turns.steps.iter().map(|step| &step.value);
+            let parts = parts.chain(steps).chain([&turns.made]);
             let mut places: BTreeSet<_> = parts.flat_map(passed).collect();
             places.retain(|place| !turns.slots.contains(place));
             places

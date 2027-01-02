@@ -381,3 +381,75 @@ fn a_function_in_steps_says_what_is_wrong_as_postgresql_does() {
         assert_eq!(told, ["M no 1", "D of it", "H say more"]);
     });
 }
+
+#[test]
+fn a_function_that_gives_rows_says_what_is_wrong_as_postgresql_does() {
+    over(197, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "CREATE FUNCTION pairs(a INT) RETURNS TABLE (n INT, t TEXT) LANGUAGE plpgsql \
+                 AS $$ BEGIN n := a; RETURN NEXT; RETURN QUERY SELECT 2, 'x'; END $$",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "SELECT * FROM pairs(1)",
+                "gives [n:23 t:25], (1 -), (2 x), SELECT 2, idle",
+            ),
+            (
+                "CREATE FUNCTION part() RETURNS INT[] LANGUAGE plpgsql \
+                 AS $$ DECLARE b INT[]; BEGIN b[1] := 3; b[NULL] := 4; RETURN b; END $$",
+                "CREATE FUNCTION, idle",
+            ),
+            ("SELECT part()", "error 22004, idle"),
+        ];
+        follow(&mut client, &script).await;
+        for (returns, body, state, said) in [
+            (
+                "TABLE (a INT, b INT)",
+                "RETURN QUERY SELECT 1",
+                "42804",
+                &[
+                    "M structure of query does not match function result type",
+                    "D Number of returned columns (1) does not match expected column count (2).",
+                ][..],
+            ),
+            (
+                "SETOF INT",
+                "RETURN QUERY SELECT 'x'::text",
+                "42804",
+                &[
+                    "M structure of query does not match function result type",
+                    "D Returned type text does not match expected type integer in column \"\" (position 1).",
+                ],
+            ),
+            (
+                "SETOF INT",
+                "RETURN 1",
+                "42804",
+                &[
+                    "M RETURN cannot have a parameter in function returning set",
+                    "H Use RETURN NEXT or RETURN QUERY.",
+                ],
+            ),
+            (
+                "INT",
+                "RETURN NEXT 1",
+                "42804",
+                &["M cannot use RETURN NEXT in a non-SETOF function"],
+            ),
+        ] {
+            let text = format!(
+                "CREATE FUNCTION bad() RETURNS {returns} LANGUAGE plpgsql AS $$ BEGIN {body}; END $$"
+            );
+            assert_eq!(
+                client.sql(&text).await,
+                format!("error {state}, idle"),
+                "{body}"
+            );
+            let mut told = client.fields(&text).await;
+            told.retain(|field| !field.starts_with('P'));
+            assert_eq!(told, said, "{body}");
+        }
+    });
+}

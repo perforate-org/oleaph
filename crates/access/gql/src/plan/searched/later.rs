@@ -62,7 +62,7 @@ impl Later {
 
     /// Adds what `expr` reads, whatever it makes of it.
     fn reading(&mut self, slot: Slot, expr: &Expr) {
-        if *expr == Expr::Bound(slot) {
+        if expr.is_bound(slot) {
             *self = Self::All;
         } else if is_of(slot, expr) {
             self.add(expr, Better::Neither);
@@ -106,7 +106,7 @@ const fn compared(condition: &Expr) -> Option<[(&Expr, Better); 2]> {
 
 /// Whether `expr` is something that the vertex at `slot` has.
 fn is_of(slot: Slot, expr: &Expr) -> bool {
-    matches!(expr, Expr::Property(of, _) | Expr::Labeled(of, _) if **of == Expr::Bound(slot))
+    matches!(expr, Expr::Property(of, _) | Expr::Labeled(of, _) if of.is_bound(slot))
 }
 
 #[cfg(test)]

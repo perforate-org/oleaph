@@ -348,10 +348,35 @@ END $$;
 SELECT path(1);
 ```
 
+`a[2] := 5` changes an entry of an array or a field of a document, and `who.age := 5` a column of a
+row. An array that only grows in a loop is not copied in each turn.
+
 A loop may go through the rows of a query, and ask others in each of its turns. One that only
 computes asks the graph nothing. One that asks does so once in each turn for all rows that the
 function is called for, so a single query that gives the same answer is faster. A statement is
 refused once its loops have taken ten million turns.
+
+A function in PL/pgSQL may give rows too. `RETURN QUERY` gives the rows of a query and `RETURN NEXT`
+one row, each after those that the function gave before. The function goes on after them, and
+`RETURN` alone ends it:
+
+```sql
+CREATE FUNCTION around(age_of INT) RETURNS TABLE (name TEXT, off INT) LANGUAGE plpgsql AS $$
+DECLARE
+  who RECORD;
+BEGIN
+  RETURN QUERY SELECT p.name, 0 FROM person AS p WHERE p.age = age_of;
+  FOR who IN SELECT p.name, p.age FROM person AS p WHERE p.age <> age_of ORDER BY p.age LOOP
+    name := who.name;
+    off := who.age - age_of;
+    RETURN NEXT;
+  END LOOP;
+END $$;
+SELECT * FROM around(30);
+```
+
+What a query gives outside of loops is read as the rows are asked for. What is given in a loop is
+kept until the loop ends. Where the function raises an error, it gives no row before that.
 
 Functions in other languages, `OUT` parameters and procedures are not supported.
 

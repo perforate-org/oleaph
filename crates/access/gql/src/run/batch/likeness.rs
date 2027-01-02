@@ -7,7 +7,7 @@ use leaph_gql::{GroupKey, Value};
 
 use super::alike::{Alike, Spread};
 use super::column::{Beside, Column};
-use crate::row::Held;
+use crate::row::{Held, Part};
 use crate::run::group::Key;
 
 /// What makes two values one.
@@ -21,9 +21,9 @@ pub(super) enum Likeness {
 
 /// What each of `held` is by `of`, if all are.
 fn all<'h, T>(held: &'h [Held], of: impl Fn(&'h Value) -> Option<T>) -> Option<Vec<T>> {
-    let is = |one: &'h Held| match one {
-        Held::Value(value) => of(value),
-        Held::Element(_) => None,
+    let is = |one: &'h Held| match one.part() {
+        Part::Value(value) => of(value),
+        Part::Element(_) => None,
     };
     let _is_one = is(held.first()?)?;
     held.iter().map(is).collect()

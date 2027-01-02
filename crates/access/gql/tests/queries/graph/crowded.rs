@@ -148,7 +148,7 @@ const TAKEN: &[(&str, usize)] = &[
     ),
     (
         "MATCH (a:Page) LET l = [a.text, a.text] FOR x IN l RETURN x",
-        9,
+        7,
     ),
     (
         "MATCH (a:Page) CALL (a) { MATCH (a)-[:NEXT]->(b) RETURN collect_list(b.text) AS n } RETURN n",
@@ -299,7 +299,7 @@ const LED: &[(&str, usize)] = &[
     ),
     (
         "MATCH p = ANY SHORTEST (a:Hub) ((x)-[:TO|BACK]->(y) WHERE x.no >= 0){1,4} (b) RETURN count(b) AS n",
-        266,
+        284,
     ),
     (
         "MATCH p = SHORTEST 2 (a:Hub)-[:TO|BACK]-{1,2}(b) RETURN count(b) AS n",

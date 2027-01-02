@@ -266,5 +266,17 @@ target = "docs/tables.md#functions"
 quote = "`GET DIAGNOSTICS n = ROW_COUNT` gives the number of rows of the last query."
 
 [[spec]]
+target = "docs/tables.md#functions"
+quote = "`a[2] := 5` changes an entry of an array or a field of a document, and `who.age := 5` a column of a row."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "`RETURN QUERY` gives the rows of a query and `RETURN NEXT` one row, each after those that the function gave before."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "Where the function raises an error, it gives no row before that."
+
+[[spec]]
 target = "docs/tables.md#triggers"
 quote = "What a trigger does in a loop is done for one row after another, if it writes anything."

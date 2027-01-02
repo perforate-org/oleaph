@@ -26,6 +26,10 @@ pub(super) fn advice(why: &SqlError) -> Option<String> {
             "Could not choose a best candidate function. \
              You might need to add explicit type casts."
         }
+        SqlError::Routine {
+            why: Misroutine::Set,
+            ..
+        } => "Use RETURN NEXT or RETURN QUERY.",
         SqlError::NoOperator { left: Some(_), .. } => {
             "No operator matches the given name and argument types. \
              You might need to add explicit type casts."
@@ -65,6 +69,9 @@ pub(super) fn given(why: &SqlError) -> Option<String> {
     };
     if let Misroutine::Row { why, .. } = why {
         return instead(why);
+    }
+    if let Misroutine::Given { why, .. } = why {
+        return Some(why.to_string());
     }
     let Misroutine::Returned { of, .. } = why else {
         return None;
