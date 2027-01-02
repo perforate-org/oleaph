@@ -465,8 +465,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo install --locked deslop-please@0.3.0
-      - run: deslop-please
+      - run: cargo install --locked deslop-please@0.4.0
+      - run: |
+          deslop-please --allow .deslop-please.allow || {
+            echo "::error::Mend what it found in the code: give what is repeated a name where its meaning belongs, and call that. Add nothing to .deslop-please.allow, which lists older code only."
+            exit 1
+          }
 
   # The merge queue looks for the smells alone, such as code that two pull
   # requests each add. The other checks look at one file at a time.
