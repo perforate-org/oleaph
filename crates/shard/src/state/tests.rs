@@ -141,6 +141,11 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     assert_eq!(checkpoint.kv().keys().count(), 2, "both keys");
 }
 
+/// The next merge that is due of what `machine` keeps.
+fn merging(machine: &RefCell<Machine<ShardStateOn<AnyMedium>>>) -> Option<oleaph_storage::Merging> {
+    machine.borrow_mut().0.merging()
+}
+
 /// The files its checkpoints leave are merged, and those merged go.
 #[test]
 fn a_state_in_pages_cut_often_keeps_few_files() {
@@ -163,6 +168,10 @@ fn a_state_in_pages_cut_often_keeps_few_files() {
         let ((), taken) = cut.unwrap().unwrap();
         assert!(matches!(taken, Taken::Checkpoint(_)), "{taken:?}");
         drop(taken);
+        while let Some(merging) = merging(&machine) {
+            let merged = merging.write_while(&|| Ok(())).unwrap();
+            ShardStateOn::merged(|| machine.borrow_mut(), merged).unwrap();
+        }
         most = most.max(files(dir.path()));
     }
     assert!(most < 20, "{most} files");

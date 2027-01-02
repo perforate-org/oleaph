@@ -30,6 +30,18 @@ pub enum Unheld {
     Graph(#[from] StoredError),
 }
 
+impl Unheld {
+    /// Whether what was written is not of the state's files any more, as
+    /// another state took its place.
+    #[must_use]
+    pub const fn is_stale(&self) -> bool {
+        matches!(
+            self,
+            Self::Pages(PagesError::Stale) | Self::Graph(StoredError::Pages(PagesError::Stale))
+        )
+    }
+}
+
 /// A state that is being taken: see
 /// [`ShardStateOn::begin_cut`](super::ShardStateOn::begin_cut).
 #[derive(Debug)]

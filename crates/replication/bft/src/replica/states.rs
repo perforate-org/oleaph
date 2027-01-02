@@ -57,6 +57,7 @@ use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Tips};
 use crate::order::callers::Callers;
 use crate::replica::Annals;
 use crate::wire::{put_count, read_count};
+pub(crate) use backlog::Backlog;
 pub use births::Fate;
 pub(crate) use births::{Birth, Birthmark, Births};
 pub(crate) use graph::{Chunks, Drawn, Grown};
@@ -80,6 +81,7 @@ const KEYS: &str = "keys";
 /// The suffix of the file of the pages of its graph's chunks that changed.
 const PATCHES: &str = ".patches";
 
+mod backlog;
 mod births;
 mod graph;
 mod lost;
@@ -1083,6 +1085,11 @@ impl Depot {
             newest: stored,
             exhibit,
         }))
+    }
+
+    /// How far the writing of its states is behind.
+    pub(crate) fn backlog(&self) -> Backlog {
+        self.scribe.backlog()
     }
 
     /// The keys of the next of the states it kept, as they were kept, once that is

@@ -572,6 +572,12 @@ impl Checkpoints<'_> {
         self.0.pages.merging()
     }
 
+    /// How far merges are behind; see [`Pages::strain`].
+    #[must_use]
+    pub fn strain(&self) -> u32 {
+        self.0.pages.strain()
+    }
+
     /// Installs a merge; see [`Pages::installing`].
     ///
     /// # Errors

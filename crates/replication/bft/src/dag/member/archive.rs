@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crate::checkpoint::{ChunkHash, Height};
 use crate::dag::Message;
-use crate::replica::{Birth, Births, Depot, Ledger, Snapshot, Whole};
+use crate::replica::{Backlog, Birth, Births, Depot, Ledger, Snapshot, Whole};
 
 mod attesting;
 mod lending;
@@ -96,6 +96,11 @@ impl Archive {
     #[cfg(test)]
     pub(super) const fn depot(&mut self) -> &mut Depot {
         &mut self.depot
+    }
+
+    /// How far the writing of states is behind.
+    pub(super) fn backlog(&self) -> Backlog {
+        self.depot.backlog()
     }
 
     /// The state the member settled on.
