@@ -1,5 +1,6 @@
-# Existing architectural debt suppressed by `deslop-please --allow`.
-# Fixing an entry here never fails CI; new issues not listed here fail.
+# What `deslop-please` 0.4.0 found in the code when it came to look for repeated
+# logic and work (January 2027). Take an entry out once its code is mended, and
+# add none: new findings are mended, not listed.
 field-leak oleaph_gql::run::lookup::walk::walks::Search::found
 repeated-work oleaph_bft::dag::sync::Reach::told -> oleaph_bft::dag::core::Core::holds
 repeated-work oleaph_bft::replica::rules::apps::Apps::installed_in -> oleaph_storage::command::kept::area::Installed::rollouts
