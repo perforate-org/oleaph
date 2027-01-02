@@ -26,7 +26,7 @@ use super::facts::Facts;
 use super::facts::held::Want;
 use super::fault::Fault;
 use crate::plan::Slot;
-use crate::plan::expr::{Expr, Function, Labels, Property, Turns, is_in_place};
+use crate::plan::expr::{Expr, Function, Labels, Property, Turn, Turns, is_in_place};
 use crate::row::element::{Edge, Element, Owner};
 use crate::row::{Held, Part, Row};
 use crate::run::facts::gathered::weight::Weigh;
@@ -320,17 +320,9 @@ impl<'f> Sight<'f> {
             self.toil.turn()?;
             let mut grown = Grown::default();
             for (slot, step) in others.iter().zip(&turns.steps) {
-                let value = match step.spends {
-                    Some(from) => {
-                        let weight = turns.slots.iter().position(|slot| *slot == from);
-                        let weight = weight.and_then(|place| weights.get(place)).copied();
-                        let weight = grown.of(from).or(weight);
-                        let (value, weight) = self.spending((from, weight), &step.value, &mut row)?;
-                        grown.note(*slot, weight);
-                        value
-                    }
-                    None => self.eval(&step.value, &row)?.into(),
-                };
+                let held = (&*turns.slots, &*weights);
+                let (value, weight) = self.step(held, step, &grown, &mut row)?;
+                grown.note(*slot, weight);
                 row.put(*slot, value);
             }
             let after = turns.slots.iter().zip(&turns.next);
@@ -346,6 +338,23 @@ impl<'f> Sight<'f> {
         self.eval(&turns.made, &row)
     }
 
+    /// What `turn` comes to, and what it weighs if that is known, where what lies in `slots` is of
+    /// these `weights` and what this turn made has `grown`.
+    fn step(
+        &self,
+        (slots, weights): (&[Slot], &[usize]),
+        turn: &Turn,
+        grown: &Grown,
+        row: &mut Row,
+    ) -> Result<(Held, Option<usize>), Fault> {
+        let Some(from) = turn.spends else {
+            return Ok((self.eval(&turn.value, row)?.into(), None));
+        };
+        let place = slots.iter().position(|slot| *slot == from);
+        let weight = place.and_then(|place| weights.get(place)).copied();
+        self.spending((from, grown.of(from).or(weight)), &turn.value, row)
+    }
+
     /// What `step` comes to, which is the last that reads the array in the place `from` of `row`,
     /// and what it weighs if that is known as `weight` of the array: where it is that array or
     /// more of it, it is taken from there.
@@ -356,13 +365,13 @@ impl<'f> Sight<'f> {
         row: &mut Row,
     ) -> Result<(Held, Option<usize>), Fault> {
         let step = self.leaf(step, row)?;
-        if *step == Expr::Bound(from) {
+        if step.is_bound(from) {
             return Ok((row.take(from), weight));
         }
         if let Expr::Apply(Function::Postgres(function), arguments) = step
             && is_in_place(*function)
-            && let Some((Expr::Bound(array), others)) = arguments.split_first()
-            && *array == from
+            && let Some((first, others)) = arguments.split_first()
+            && first.is_bound(from)
         {
             let others = self.each(others, row)?;
             let array = Value::from(row.take(from));

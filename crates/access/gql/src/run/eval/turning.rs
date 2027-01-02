@@ -89,9 +89,10 @@ pub(super) fn lengthened(
     others: &[Value],
     weight: usize,
 ) -> Option<usize> {
-    let entries: &[Value] = match array {
-        Value::List(entries) => entries,
-        _ => &[],
+    let entries: &[Value] = if let Value::List(entries) = array {
+        entries
+    } else {
+        &[]
     };
     let (more, less) = match (function, others) {
         (PostgresFunction::Appended, [entry]) => (entry.weight(), 0),
@@ -117,9 +118,9 @@ pub(super) fn turned(
     row: &mut Row,
     weights: &mut [usize],
 ) {
-    let known: Vec<_> = after.iter().map(|one| one.known(grown)).collect();
+    let grown: Vec<_> = after.iter().map(|one| one.known(grown)).collect();
     let after = taken(slots, after, row);
-    for (((slot, weight), held), known) in slots.iter().zip(weights).zip(after).zip(known) {
+    for (((slot, weight), held), known) in slots.iter().zip(weights).zip(after).zip(grown) {
         if let Some(held) = held {
             *weight = known.unwrap_or_else(|| held.weight());
             row.put(*slot, held);

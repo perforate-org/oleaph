@@ -118,7 +118,7 @@ fn apart(turns: &Turns, whole: Slot, fields: &[Slot]) -> Option<Turns> {
 /// Has `expr` read what the record in `whole` has where `places` have it.
 fn read_apart(expr: &mut Expr, whole: Slot, places: &[(String, Slot)]) {
     if let Expr::Property(of, property) = expr
-        && **of == Expr::Bound(whole)
+        && of.is_bound(whole)
     {
         let place = places.iter().find(|(name, _)| **name == *property.name);
         if let Some((_, slot)) = place {

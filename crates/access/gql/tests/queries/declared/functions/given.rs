@@ -100,6 +100,8 @@ fn a_function_may_give_one_row_of_a_table() {
     ]);
 }
 
+//= docs/tables.md#functions
+//# Where the function raises an error, it gives no row before that.
 #[test]
 fn what_is_raised_comes_before_any_row() {
     let asked = there(&[
@@ -173,9 +175,18 @@ fn a_part_of_a_variable_is_given_a_value() {
         ("SELECT parts(1)", "{9,1,3}"),
         ("SELECT parts(5)", "{9,5,3,NULL,3}"),
         ("SELECT filled(4)", "{16,4,9,16}"),
-        ("SELECT * FROM sieve(30)", "2 ; 3 ; 5 ; 7 ; 11 ; 13 ; 17 ; 19 ; 23 ; 29"),
-        ("SELECT document(7)", "{\"a\": 1, \"b\": 7, \"c\": {\"d\": \"x\"}}"),
-        ("SELECT recorded(no) FROM item ORDER BY no", "6a1 ; 12b12 ; 24c123"),
+        (
+            "SELECT * FROM sieve(30)",
+            "2 ; 3 ; 5 ; 7 ; 11 ; 13 ; 17 ; 19 ; 23 ; 29",
+        ),
+        (
+            "SELECT document(7)",
+            "{\"a\": 1, \"b\": 7, \"c\": {\"d\": \"x\"}}",
+        ),
+        (
+            "SELECT recorded(no) FROM item ORDER BY no",
+            "6a1 ; 12b12 ; 24c123",
+        ),
         ("SELECT doubled(0), doubled(3)", "6 | 48"),
     ]);
 }
@@ -204,7 +215,10 @@ fn an_array_grows_in_a_loop_where_it_is() {
     .agrees(&[
         ("SELECT long(4)", "8000008"),
         ("SELECT long(20000)", "40000040000"),
-        ("SELECT count(*), sum(g) FROM given(20000) g", "20000 | 200010000"),
+        (
+            "SELECT count(*), sum(g) FROM given(20000) g",
+            "20000 | 200010000",
+        ),
         ("SELECT kept(2)", "{1,2,1}{1,2}"),
     ]);
 }

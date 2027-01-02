@@ -167,7 +167,9 @@ impl Row {
     /// Whether it holds at `place`, as the other that it may have been made of, what is not only
     /// the same as `held` but lies where that does.
     pub(crate) fn shares(&self, place: usize, held: &Held) -> bool {
-        self.0.get(place).is_some_and(|own| own.is_shared_with(held))
+        self.0
+            .get(place)
+            .is_some_and(|own| own.is_shared_with(held))
     }
 
     /// What `slot` holds, which holds nothing from then on.
@@ -272,7 +274,11 @@ mod tests {
         let same = Row::of([(Slot::FIRST, list())]);
         assert_eq!(shared(&same), [false; 3], "it is another that is like it");
         assert_eq!(Value::from(next.take(Slot::FIRST)), list());
-        assert_eq!(*row.held(Slot::FIRST).value(), list(), "the other has it still");
+        assert_eq!(
+            *row.held(Slot::FIRST).value(),
+            list(),
+            "the other has it still"
+        );
     }
 
     proptest! {

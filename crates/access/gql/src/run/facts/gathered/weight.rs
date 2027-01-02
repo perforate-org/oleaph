@@ -25,11 +25,10 @@ pub(crate) trait Weigh {
 
     /// What it adds to what `before` takes, which lies right before it and is there as long as
     /// this: what both hold in one place is weighed once.
-    fn weight_after(&self, before: Option<&Self>) -> usize
+    fn weight_after(&self, _before: Option<&Self>) -> usize
     where
         Self: Sized,
     {
-        let _nothing_in_common = before;
         self.weight()
     }
 }

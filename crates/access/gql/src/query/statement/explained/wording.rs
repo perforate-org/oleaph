@@ -217,7 +217,7 @@ impl<'c> Wording<'c> {
             return None;
         };
         let told = || format!("({} {op} {word} ({}))", self.expr(of), self.expr(list));
-        (*entry == Expr::Bound(slot)).then(told)
+        entry.is_bound(slot).then(told)
     }
 
     /// That `what` is one of `alike`.

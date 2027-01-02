@@ -79,7 +79,7 @@ pub(super) fn among(fact: &Expr) -> Option<(&Expr, Alike)> {
         return None;
     };
     let [list, is_so] = &**parts;
-    let is_entry = |expr: &Expr| *expr == Expr::Bound(*entry);
+    let is_entry = |expr: &Expr| expr.is_bound(*entry);
     let mut same = sides(is_so).into_iter();
     let (of, ..) = same.find(|(_, op, with)| *op == CmpOp::Eq && is_entry(with))?;
     Some((of, Alike::In(list.clone())))

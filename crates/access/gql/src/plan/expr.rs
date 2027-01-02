@@ -364,6 +364,11 @@ impl Turns {
 }
 
 impl Expr {
+    /// Whether it is what lies in `slot`, and nothing made of it.
+    pub(crate) fn is_bound(&self, slot: Slot) -> bool {
+        matches!(self, Self::Bound(own) if *own == slot)
+    }
+
     /// The expressions it is made of.
     pub(crate) fn children(&mut self) -> Vec<&mut Self> {
         match self {

@@ -156,6 +156,9 @@ c9524e9109e6bf9d crates/access/gql/tests/queries/declared/functions/errors.rs a_
 2894a54ac146f444 crates/access/gql/tests/queries/declared/functions/errors.rs an_error_says_what_it_is
 698e27852e13aeba crates/access/gql/tests/queries/declared/functions/errors.rs the_first_that_names_an_error_says_what_to_do
 3fe1b5fd9ea4a34e crates/access/gql/tests/queries/declared/functions/errors.rs variables_keep_what_they_had
+fdd0b5030fdb41bd crates/access/gql/tests/queries/declared/functions/given.rs a_part_of_a_variable_is_given_a_value
+25d2aa1cdb121c14 crates/access/gql/tests/queries/declared/functions/given.rs steps_give_one_row_after_another
+cd14a6ec56236bac crates/access/gql/tests/queries/declared/functions/given.rs what_is_raised_comes_before_any_row
 478a92c99e7ea249 crates/access/gql/tests/queries/declared/functions/loops.rs a_loop_goes_through_rows_and_asks_for_others
 6dd273e2918c2bfb crates/access/gql/tests/queries/declared/functions/loops.rs a_trigger_does_something_again_and_again
 9d20dbd479a845d2 crates/access/gql/tests/queries/declared/functions/loops.rs loops_go_on_until_they_are_told_to_end
