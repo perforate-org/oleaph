@@ -2,10 +2,10 @@
 //! again with it.
 
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Lsn, Options, Payload as _};
+use oleaph_wal::{Lsn, Options, Payload as _, Tidy};
 use proptest::prelude::*;
 
-use super::{Journal, Kept, Record};
+use super::{IDLE, Journal, Kept, Record};
 use crate::checkpoint::{Height, Milestone};
 use crate::dag::Base;
 use crate::dag::{
@@ -255,6 +255,29 @@ fn damage_to_the_last_block_is_told_once_the_member_rests() {
             Err(error) => assert!(rests, "{error}"),
         }
     }
+}
+
+#[test]
+fn a_journal_gives_back_the_space_it_holds_after_enough_beats_with_nothing_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = Options::default();
+    options.segment_size = 64;
+    let (mut journal, kept) = Journal::open(dir.path(), options).unwrap();
+    let mut core = kept.recover(config(1));
+    let started = core.handle(Event::Start);
+    journal.keep(&core, &started).unwrap();
+    journal.beat().unwrap();
+    for block in others().1 {
+        let _step = receive(&mut journal, &mut core, &block);
+    }
+    assert_eq!(journal.wal.purge_through(Lsn::new(1)).unwrap(), 1);
+    assert_eq!(journal.wal.room(), Tidy::Untidy, "a segment to write over");
+    for _ in 0..IDLE {
+        journal.beat().unwrap();
+        assert_eq!(journal.wal.room(), Tidy::Untidy);
+    }
+    journal.beat().unwrap();
+    assert_eq!(journal.wal.room(), Tidy::Clean);
 }
 
 #[test]

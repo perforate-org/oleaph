@@ -71,3 +71,20 @@ impl PagesError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PagesError;
+    use crate::PageId;
+
+    #[test]
+    fn a_damaged_page_is_lost_and_a_stale_checkpoint_is_not() {
+        let damaged = PagesError::Damaged {
+            path: "pages".into(),
+            page: PageId::new(1),
+        };
+        assert!(damaged.is_loss());
+        assert!(!PagesError::Stale.is_loss());
+        assert!(!PagesError::Taken.is_loss());
+    }
+}

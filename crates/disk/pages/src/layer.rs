@@ -558,6 +558,15 @@ mod tests {
         file(dir, &name, |sheet| Base::fold(sheet, count, base, overlays))
     }
 
+    /// Nothing is made of `base`, of 31 pages, which is damaged.
+    fn folds_no_more(dir: &Path, base: &Base) {
+        let _path = file(dir, "2", |sheet| {
+            let folded = Base::fold(sheet, 31, Some(base), &[]);
+            assert!(matches!(folded, Err(PagesError::Damaged { .. })));
+            Ok(())
+        });
+    }
+
     fn page(base: &Base, id: u64) -> Option<Bytes> {
         base.read(PageId::new(id)).unwrap()
     }
@@ -612,23 +621,24 @@ mod tests {
                 assert!(matches!(read, Err(PagesError::Damaged { .. })), "{id}");
             }
             assert_eq!(page(&base, 30), Some([1; PAGE]), "in the other group");
-            let folded = disk::replace(dir.path(), &dir.path().join("2"), ".tmp-", |sheet| {
-                let folded = Base::fold(sheet, 31, Some(&base), &[]);
-                assert!(matches!(folded, Err(PagesError::Damaged { .. })));
-                Ok(())
-            });
-            folded.unwrap();
+            folds_no_more(dir.path(), &base);
         };
         let mut lost = whole.clone();
         lost[groups..groups + GROUP].fill(0);
         fails(&lost);
         // Page 1 lies past the blocks, and page 0, which is zeros, nowhere.
-        let mut past = whole;
+        let mut past = whole.clone();
         past[groups + 7] = 1;
         std::fs::write(&path, &past).unwrap();
         let base = Base::open(&path).unwrap();
         let read = base.read(PageId::new(1));
         assert!(matches!(read, Err(PagesError::Damaged { .. })));
+        folds_no_more(dir.path(), &base);
+        // Those of the second group lie where the first has its own.
+        let mut twice = whole;
+        twice[groups + GROUP..groups + GROUP + 8].fill(0);
+        std::fs::write(&path, &twice).unwrap();
+        folds_no_more(dir.path(), &Base::open(&path).unwrap());
     }
 
     #[test]

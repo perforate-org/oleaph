@@ -926,7 +926,7 @@ impl Wal {
         for spare in self.spares.kept.drain(..) {
             self.purged.push_back(spare.purge()?);
         }
-        if self.active.room() > 0 {
+        if self.room() == Tidy::Untidy {
             let cut = self.active.truncate(self.active_len);
             self.wrote(cut)?;
             self.synced = self.next;
