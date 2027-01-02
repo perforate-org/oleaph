@@ -427,7 +427,7 @@ fn what_edits_change_is_counted_until_they_are_done() {
         let watched = Watched::up_to(most);
         let mut draft = Draft::of(&held, held.catalog()).in_room(&watched.room());
         for made in 0..16 {
-            match edit.run(draft).now_or_never().unwrap() {
+            match draft.run(&edit).now_or_never().unwrap() {
                 Ok(edited) => draft = edited.into_draft(),
                 Err(broken) => {
                     assert!(matches!(broken, Broken::Fault(Fault::Crowded)), "{broken}");
@@ -466,7 +466,7 @@ fn what_edits_added_and_took_away_leaves_room_for_more() {
                 let parsed = Parsed::gql(text).unwrap();
                 let edit = Edit::new(&parsed, held.catalog(), &long).unwrap();
                 let draft = Draft::resumed(&held, written);
-                let edited = edit.run(draft).now_or_never().unwrap();
+                let edited = draft.run(&edit).now_or_never().unwrap();
                 written = edited.expect(text).into_draft().into_written();
             }
         }

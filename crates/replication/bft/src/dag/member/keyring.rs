@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{SigningKey, VerifyingKey, VoteSecret};
+use oleaph_levels::Release;
 use oleaph_shard::Epoch as SpanEpoch;
 use zeroize::Zeroizing;
 
@@ -237,15 +238,15 @@ impl Keyring {
         Vault::shared(path)?.next(&mut self.source).map(self.hands)
     }
 
-    /// The key the member of `config` votes with in `tenure`, signed with
-    /// the one it votes with now, if it votes.
+    /// The key the member of `config`, which runs `release`, votes with in
+    /// `tenure`, signed with the one it votes with now, if it votes.
     ///
     /// # Errors
     ///
     /// When it cannot draw or keep the key.
     pub(super) fn renewal(
         &mut self,
-        config: &Config,
+        (config, release): (&Config, Release),
         tenure: Tenure,
     ) -> io::Result<Option<NextKey>> {
         let Some(now) = config.key() else {
@@ -257,7 +258,7 @@ impl Keyring {
             Tenure::Heir(span) => self.heir(span)?,
             Tenure::Founder(round) => self.founder(round)?,
         };
-        let next = NextKey::sign(now, domain, config.node(), (tenure, &next));
+        let next = NextKey::sign(now, domain, (config.node(), release), (tenure, &next));
         Ok(Some(next))
     }
 }

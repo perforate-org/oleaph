@@ -113,13 +113,14 @@ pub use plan::given::{INTERVALS, NOW, USER, ZONE, time};
 pub use plan::lower::Refused;
 pub use query::aftermath::Aftermath;
 pub use query::answer::Outcome;
+pub use query::answer::frame;
+#[cfg(feature = "json")]
+pub use query::answer::json;
 pub use query::answer::pages::Pages;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::cause::Cause;
-pub use query::edit::{Draft, Edit, Edited, Staying, Written};
-pub use query::frame;
-#[cfg(feature = "json")]
-pub use query::json;
+pub use query::draft::{Draft, Edited, Staying, Written};
+pub use query::edit::Edit;
 pub use query::recalled::{Memory, Recalled, Whose};
 pub use query::statement::explained::{Explained, Telling};
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};

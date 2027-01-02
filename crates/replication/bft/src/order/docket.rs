@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::{Principal, Trust};
+use oleaph_levels::Level;
 use oleaph_shard::Shard;
 use oleaph_storage::{Call, Command, Deadline, Decide, Face, Script};
 use oleaph_web::{Unproven, asks, stands};
@@ -29,7 +30,6 @@ use parking_lot::Mutex;
 
 use super::callers::{Callers, Lent, Unknown};
 use super::{Addressee, Forgery, Ingress, Order};
-use crate::LEVEL;
 use crate::view::Time;
 
 /// An order as it encodes, abridged or not, with what was read of it. A copy
@@ -44,6 +44,21 @@ struct Inner {
     /// What was read of the bytes, with the chains they name by number, for
     /// as long as the numbers stand for these.
     read: Mutex<Option<(Lent, Arc<Gist>)>>,
+}
+
+/// What the members of a shard read a docket by, at one height.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Legend<'l> {
+    callers: &'l Callers,
+    level: Level,
+}
+
+impl<'l> Legend<'l> {
+    /// The chains that `callers` keep by number, and the `level` by which the
+    /// shard does commands.
+    pub(crate) const fn new(callers: &'l Callers, level: Level) -> Self {
+        Self { callers, level }
+    }
 }
 
 /// Why nothing is read of a docket.
@@ -117,19 +132,21 @@ impl Docket {
         beside.filter(|order| !order.is_empty()).unwrap_or(bytes)
     }
 
-    /// What it says to a shard that keeps `callers`.
+    /// What it says to a shard that reads it by `legend`.
     ///
     /// # Errors
     ///
     /// As [`Illegible`] says.
-    pub(crate) fn read(&self, callers: &Callers) -> Result<Arc<Gist>, Illegible> {
+    pub(crate) fn read(&self, legend: Legend<'_>) -> Result<Arc<Gist>, Illegible> {
+        let callers = legend.callers;
         if let Some((lent, gist)) = &*self.0.read.lock()
+            && gist.level == legend.level
             && callers.lend(lent)
         {
             return Ok(Arc::clone(gist));
         }
         let (whole, lent) = callers.whole(self.order())?;
-        let gist = Arc::new(Gist::of(Order::decode(&whole)?));
+        let gist = Arc::new(Gist::of(Order::decode(&whole)?, legend.level));
         *self.0.read.lock() = Some((lent, Arc::clone(&gist)));
         Ok(gist)
     }
@@ -195,6 +212,8 @@ impl Hash for Docket {
 #[derive(Debug)]
 pub(crate) struct Gist {
     order: Order,
+    /// The level by which the ingresses were read.
+    level: Level,
     /// What each ingress asks, in order.
     asked: Vec<Asked>,
     /// Whom the last key of the order's chain signed it for.
@@ -202,16 +221,25 @@ pub(crate) struct Gist {
 }
 
 impl Gist {
-    /// What `order` says.
-    pub(crate) fn of(order: Order) -> Self {
-        let asked = order.ingresses().map(Asked::of).collect();
-        Self::known(order, asked)
+    /// What `order` says to a shard that does commands by `level`.
+    pub(crate) fn of(order: Order, level: Level) -> Self {
+        let asked = order.ingresses().map(|one| Asked::of(one, level)).collect();
+        Self::new((order, level), asked)
     }
 
-    /// What `order` says, whose ingresses ask `asked`, in order.
-    pub(crate) const fn known(order: Order, asked: Vec<Asked>) -> Self {
+    /// As [`Gist::of`], where the ingresses ask `asked`, in order: unless they
+    /// were read by another level before.
+    pub(crate) fn known((order, level): (Order, Level), asked: Vec<Asked>) -> Self {
+        if asked.iter().any(|one| one.level != level) {
+            return Self::of(order, level);
+        }
+        Self::new((order, level), asked)
+    }
+
+    fn new((order, level): (Order, Level), asked: Vec<Asked>) -> Self {
         Self {
             order,
+            level,
             asked,
             signed: OnceLock::new(),
         }
@@ -338,8 +366,10 @@ impl Deref for Gist {
 }
 
 /// What an ingress asks of a shard of the key-value model: nothing, by default.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Asked {
+    /// The level by which the shard does commands.
+    level: Level,
     /// Its command: none when it is not one.
     command: Option<Command>,
     /// Whether the request its call carries asks for that call of the
@@ -347,17 +377,28 @@ pub(crate) struct Asked {
     by_user: OnceLock<(Box<str>, Face, Result<(), Unproven>)>,
 }
 
+impl Default for Asked {
+    fn default() -> Self {
+        Self {
+            level: Level::FIRST,
+            command: None,
+            by_user: OnceLock::new(),
+        }
+    }
+}
+
 impl Asked {
-    /// What `ingress` asks. A call that nothing tells from another gets a
+    /// What `ingress` asks of a shard that does commands by `level`. A call that nothing tells from another gets a
     /// number made of the ingress's id, so that it runs the same before its
     /// turn and in it.
-    pub(crate) fn of(ingress: &Ingress) -> Self {
+    pub(crate) fn of(ingress: &Ingress, level: Level) -> Self {
         let told_apart = |command| match command {
             Command::Call(call) => Command::Call(call.told_apart(ingress.id().start())),
             other @ (Command::Kv(_) | _) => other,
         };
         Self {
-            command: Command::decode(LEVEL, ingress.command())
+            level,
+            command: Command::decode(level, ingress.command())
                 .ok()
                 .map(told_apart),
             by_user: OnceLock::new(),

@@ -115,3 +115,92 @@ fn a_trigger_that_is_not_there_is_not_one_of_the_relation() {
         }
     });
 }
+
+#[test]
+fn a_trigger_after_a_statement_is_told_of_as_postgresql_does() {
+    over(196, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "CREATE TABLE t (id INT PRIMARY KEY, n INT)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "CREATE TABLE log (id INT PRIMARY KEY, n INT)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                 INSERT INTO log SELECT id, n FROM made; RETURN NULL; END $$",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE FUNCTION g() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                 UPDATE log SET n = NEW.n WHERE id = NEW.id; RETURN NULL; END $$",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE TRIGGER a AFTER INSERT ON t REFERENCING NEW TABLE AS made \
+                 FOR EACH STATEMENT EXECUTE FUNCTION f()",
+                "CREATE TRIGGER, idle",
+            ),
+            (
+                "CREATE TRIGGER b AFTER UPDATE ON t REFERENCING OLD TABLE AS was NEW TABLE AS made \
+                 FOR EACH ROW WHEN (new.n > 3) EXECUTE FUNCTION g()",
+                "CREATE TRIGGER, idle",
+            ),
+            (
+                "SELECT pg_get_triggerdef(oid) AS w FROM pg_trigger ORDER BY tgname",
+                "gives [w:25], (CREATE TRIGGER a AFTER INSERT ON public.t REFERENCING NEW TABLE \
+                 AS made FOR EACH STATEMENT EXECUTE FUNCTION f()), (CREATE TRIGGER b AFTER \
+                 UPDATE ON public.t REFERENCING OLD TABLE AS was NEW TABLE AS made FOR EACH ROW \
+                 WHEN ((new.n > 3)) EXECUTE FUNCTION g()), SELECT 2, idle",
+            ),
+            (
+                "SELECT tgname AS n, tgtype AS t, tgoldtable AS o, tgnewtable AS w \
+                 FROM pg_trigger ORDER BY tgname",
+                "gives [n:19 t:21 o:19 w:19], (a 4 - made), (b 17 was made), SELECT 2, idle",
+            ),
+            (
+                "SELECT trigger_name AS n, action_timing AS t, action_orientation AS o, \
+                 action_reference_old_table AS w, action_reference_new_table AS m \
+                 FROM information_schema.triggers ORDER BY 1",
+                "gives [n:19 t:25 o:25 w:19 m:19], (a AFTER STATEMENT - made), (b AFTER ROW was \
+                 made), SELECT 2, idle",
+            ),
+            ("INSERT INTO t VALUES (1, 1), (2, 2)", "INSERT 0 2, idle"),
+            ("UPDATE t SET n = n + 2", "UPDATE 2, idle"),
+            (
+                "SELECT id, n FROM log ORDER BY id",
+                "gives [id:23 n:23], (1 1), (2 4), SELECT 2, idle",
+            ),
+            ("INSERT INTO log VALUES (3, 3)", "INSERT 0 1, idle"),
+            ("INSERT INTO t VALUES (3, 1)", "error 23505, idle"),
+            (
+                "SELECT count(*) AS n FROM t",
+                "gives [n:20], (2), SELECT 1, idle",
+            ),
+            (
+                "CREATE TRIGGER c AFTER INSERT OR UPDATE ON t REFERENCING NEW TABLE AS made \
+                 FOR EACH STATEMENT EXECUTE FUNCTION f()",
+                "error 0A000, idle",
+            ),
+            (
+                "CREATE TRIGGER c BEFORE INSERT ON t REFERENCING NEW TABLE AS made \
+                 FOR EACH ROW EXECUTE FUNCTION g()",
+                "error 42P17, idle",
+            ),
+            (
+                "CREATE FUNCTION h() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                 UPDATE log SET n = n + 1; RETURN NULL; END $$",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE TRIGGER c AFTER UPDATE ON log FOR EACH ROW EXECUTE FUNCTION h()",
+                "CREATE TRIGGER, idle",
+            ),
+            ("UPDATE log SET n = 0", "error 54001, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}

@@ -437,15 +437,18 @@ impl<V: Pack> CowMap<V> {
         range
     }
 
-    /// The map of `entries`, which are in key order, each key once.
-    #[cfg(test)]
-    fn build(entries: Vec<(Vec<u8>, V)>) -> Self {
-        let len = entries.len();
+    /// The map of `entries`, which are in key order, each key once: it takes
+    /// a fraction of the time of adding one after another, which looks for
+    /// where each goes.
+    #[must_use]
+    pub fn build(entries: impl IntoIterator<Item = (Vec<u8>, V)>) -> Self {
+        let mut len = 0_usize;
         let mut level: Vec<(Vec<u8>, Arc<Node<V>>)> = Vec::new();
         let mut entries = entries.into_iter().peekable();
         while let Some((low, _)) = entries.peek() {
             let low = low.clone();
             let leaf = Leaf::of(entries.by_ref().take(FILL));
+            len = len.saturating_add(leaf.len());
             level.push((low, Arc::new(Node::Leaf(leaf))));
         }
         // Up a level while there is more than one node to hold.
@@ -872,7 +875,6 @@ impl<V> Leaf<V> {
 
 impl<V: Pack> Leaf<V> {
     /// The leaf of `entries`, which are in key order, each key once.
-    #[cfg(test)]
     fn of(entries: impl IntoIterator<Item = (Vec<u8>, V)>) -> Self {
         let mut leaf = Self::new();
         for (key, value) in entries {

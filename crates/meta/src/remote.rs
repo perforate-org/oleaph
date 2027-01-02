@@ -112,7 +112,6 @@ use crate::moving::{
     Advance, Advanced, Moves, Note, Noted, Order, Ordered, advance, moves, note, operate, order,
 };
 use crate::nodes::announcement::Announcement;
-use crate::nodes::levels::Heading;
 use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::space::SpaceName;
@@ -120,6 +119,7 @@ use crate::space::durability::Durability;
 use crate::space::signing::{self, Protecting};
 use crate::{MetaError, Result};
 use oleaph_changes::History;
+use oleaph_levels::Heading;
 
 const ALLOCATE: u8 = 1;
 const REPORT: u8 = 2;

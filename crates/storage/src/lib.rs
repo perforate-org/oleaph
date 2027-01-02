@@ -146,14 +146,14 @@ pub use span::{
 pub use state::InMemory;
 pub use state::{
     Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, ChunkBytes, Chunks,
-    Coming, Cut, Depth, Earlier, Entry, Export, Fate, Fielded, FieldedRange, FieldedState, Folded,
-    Folding, Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, Held, History, Housing,
-    Keeping, KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium, Memory,
-    MemoryRange, Mend, Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes, Older,
-    Outgrown, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past,
-    Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Sowing, Sown,
-    Sows, Stage, Standing, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile,
-    Trailing, Trials, Tried, Uncut, Unlisted, Unshown, Versions, View, Witness, Written,
-    fits_in_area,
+    Coming, Cut, Depth, Earlier, Entered, Entry, Export, Fate, Fielded, FieldedRange, FieldedState,
+    Folded, Folding, Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, Held, History,
+    Housing, Keeping, KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium,
+    Memory, MemoryRange, Mend, Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes,
+    Older, Outgrown, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting,
+    Past, Record, Refresh, Refreshed, Restrata, Returning, Room, Shelf, Shelved, Shelving, Sought,
+    Sowing, Sown, Sows, Stage, Standing, StateLeaves, Stock, Strata, StrataRange, Stratified,
+    Stretch, Sure, Swept, Tile, Trailing, Trials, Tried, Uncut, Unlisted, Unshown, Versions, View,
+    Witness, Written, fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

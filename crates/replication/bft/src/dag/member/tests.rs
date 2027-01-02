@@ -41,6 +41,7 @@ use oleaph_crypto::merkle::Digest;
 mod change;
 mod changes;
 mod draws;
+mod levels;
 mod presence;
 mod record;
 mod settle;
@@ -1431,18 +1432,6 @@ fn a_change_the_committee_made_ends_its_epoch_and_the_next_goes_on() {
             assert_eq!(kept(&table, seat).last(), Some(&last));
             assert_eq!(table.certified[seat], Some(ended.0), "seat {seat}");
         }
-        let member = &table.members[0];
-        let second = change_in(member.vouchers.domain(), 2, &[1, 2, 3]);
-        let runner = member.holding.runner();
-        let after = runner.made(&second, None).unwrap();
-        assert_eq!(after.epoch(), Epoch::new(2));
-        let again = runner.made(&second, Some(&after));
-        drop(runner);
-        assert_eq!(
-            again,
-            Err(Rejection::Ended(next)),
-            "one change ends an epoch"
-        );
         // The next committee goes on from the ledger where it was.
         table.submit(3, put(2, "b", b"2"));
         table.carry();

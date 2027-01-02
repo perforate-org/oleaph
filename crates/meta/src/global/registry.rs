@@ -45,7 +45,8 @@ use std::ops::Bound;
 use oleaph_bft::dag::Weight;
 use oleaph_bft::{
     Certified, Change, Committee, Conveyance, Directory, Disallowed, Epoch, Fault, Feeds, Grant,
-    Granted, Height, Listing, Peers, Rejection, Rules, Undone, Unproved, Vouched, Vouchers,
+    Granted, Height, Listing, Payload, Peers, Rejection, Rules, Undone, Unproved, Vouched,
+    Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 
@@ -1570,9 +1571,9 @@ impl Rules for Registry {
         &self,
         kv: &FieldedState,
         _signed: (Principal, Deadline),
-        command: &[u8],
+        command: Payload<'_>,
     ) -> Result<Command, Undone<Disallowed>> {
-        self.record(kv, command).map_err(|refusal| {
+        self.record(kv, command.bytes()).map_err(|refusal| {
             if let Refusal::Fault(fault) = refusal {
                 Undone::Fault(fault)
             } else {

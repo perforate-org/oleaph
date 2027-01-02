@@ -484,7 +484,8 @@ impl Place {
 
     /// Moves the keys of `replica` a step at a time, until those of `paged`
     /// lie in pages alone and memory holds as many of the others as it has
-    /// room for, of the `limit` bytes that all replicas may take: entries
+    /// room for, of the `limit` bytes that all replicas may take. Those that
+    /// return to memory are read while entries apply. Otherwise entries
     /// apply between steps, and get most of the time while there are some
     /// ([`Pace`]). It blocks while it moves them.
     ///
@@ -505,6 +506,11 @@ impl Place {
         })?;
         let standing = self.share.note(holds.memory.total());
         self.room = holds.room(standing, (self.room, spare));
+        for _ in 0..MOST_STEPS {
+            if replica.bring_back(paged, self.room)? != Restrata::Going {
+                break;
+            }
+        }
         let applied = || replica.read_local(|state| state.kv().version());
         let mut pace = Pace::new(applied());
         for _ in 0..MOST_STEPS {

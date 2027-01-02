@@ -1,5 +1,8 @@
 //! What a query answers, once the graph is out of it.
 
+pub mod frame;
+#[cfg(feature = "json")]
+pub mod json;
 pub(crate) mod pages;
 
 use std::collections::BTreeMap;
@@ -200,6 +203,11 @@ impl Unplaced {
     /// That of a change of `count` rows, which returns nothing.
     pub(crate) const fn counting(count: usize) -> Self {
         Self(Answer::counting(count))
+    }
+
+    /// Its rows: a new vertex is known by what it goes by until then.
+    pub(crate) fn into_rows(self) -> Vec<Vec<Value>> {
+        self.0.rows
     }
 
     /// It, where the query added nothing.

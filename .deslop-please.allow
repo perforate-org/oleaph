@@ -84,7 +84,6 @@ repeated-logic if let Some(a) = &mut self.trail { a.leap(b.height(), self.reache
 repeated-logic if let Some(a) = b.waits { self.pause(&mut c, a).await? }
 repeated-logic if matches!(self.health, Health::Poisoned) { return Err(Error::Poisoned) }
 repeated-logic key_of(a).ok_or(FieldError::Order)?
-repeated-logic know(a, b.iter().copied().map(Owner::Edge)).await?; for c in &b { a.facts_mut().remove_edge(*c) }
 repeated-logic let (a, b) = c.into_parts(); a.release(&mut self.space)?; b.release(&mut self.space)?
 repeated-logic let Command::Call(a) = Command::decode(ASKED, b.bytes()?)? else { return Err(DecodeError::Invalid) }
 repeated-logic let Some(a) = b.next() else { return Err(c) }; self.shards.pause(a).await

@@ -1,3 +1,5 @@
+use crate::order::Legend;
+use oleaph_levels::Level;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
@@ -49,7 +51,11 @@ fn a_call_that_nothing_tells_apart_is_by_its_ingress() {
     let app = "shop".parse().unwrap();
     let call = Call::app(app, Vec::new(), Vec::new(), Vec::new());
     let command = |of| Command::Call(of).encode().unwrap().payload().to_vec();
-    let asks = |ingress: &Ingress| Asked::of(ingress).call().and_then(Call::request);
+    let asks = |ingress: &Ingress| {
+        Asked::of(ingress, Level::FIRST)
+            .call()
+            .and_then(Call::request)
+    };
     let first = ingress(1, 1, command(call.clone()));
     let told = asks(&first);
     assert!(told.is_some());
@@ -64,19 +70,42 @@ fn a_call_that_nothing_tells_apart_is_by_its_ingress() {
 }
 
 #[test]
+fn what_an_ingress_asks_is_read_again_by_another_level() {
+    let one = ingress(1, 1, b"put".to_vec());
+    let order = signed(one.clone());
+    let level = |by| {
+        let first = vec![Asked::of(&one, Level::FIRST)];
+        let gist = Gist::known((order.clone(), by), first);
+        gist.asked
+            .iter()
+            .map(|asked| asked.level)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(level(Level::FIRST), [Level::FIRST]);
+    let second = Level::FIRST.next();
+    assert_eq!(level(second), [second]);
+}
+
+#[test]
 fn a_docket_is_read_once_until_it_forgets() {
     let order = signed(ingress(1, 1, b"put".to_vec()));
     let docket = Docket::new(order.encode());
     let copy = docket.clone();
     let callers = Callers::default();
-    let first = docket.read(&callers).unwrap();
+    let first = docket.read(Legend::new(&callers, Level::FIRST)).unwrap();
     assert_eq!(**first, order);
-    assert!(Arc::ptr_eq(&first, &copy.read(&callers).unwrap()), "shared");
+    assert!(
+        Arc::ptr_eq(
+            &first,
+            &copy.read(Legend::new(&callers, Level::FIRST)).unwrap()
+        ),
+        "shared"
+    );
     copy.forget();
-    let again = docket.read(&callers).unwrap();
+    let again = docket.read(Legend::new(&callers, Level::FIRST)).unwrap();
     assert!(!Arc::ptr_eq(&first, &again), "read anew");
     assert_eq!(**again, order);
-    let garbled = Docket::new(b"junk".to_vec()).read(&callers);
+    let garbled = Docket::new(b"junk".to_vec()).read(Legend::new(&callers, Level::FIRST));
     assert_eq!(garbled.map(drop), Err(Illegible::Garbled));
 }
 
@@ -85,14 +114,15 @@ fn an_order_that_asks_for_a_value_reads_as_it_did() {
     let order = signed(ingress(1, 1, b"put".to_vec()));
     let docket = Docket::new(order.encode());
     let callers = Callers::default();
-    let first = docket.read(&callers).unwrap();
+    let legend = Legend::new(&callers, Level::FIRST);
+    let first = docket.read(legend).unwrap();
     let asks = docket.clone().asking();
     assert_eq!(asks.as_bytes().len(), docket.as_bytes().len() + 1);
-    assert!(Arc::ptr_eq(&first, &asks.read(&callers).unwrap()), "known");
+    assert!(Arc::ptr_eq(&first, &asks.read(legend).unwrap()), "known");
     let sent = Docket::new(asks.as_bytes().to_vec());
-    assert_eq!(**sent.read(&callers).unwrap(), order);
+    assert_eq!(**sent.read(legend).unwrap(), order);
     let bare = Docket::new(Order::Ask.encode());
-    assert_eq!(**bare.read(&callers).unwrap(), Order::Ask);
+    assert_eq!(**bare.read(legend).unwrap(), Order::Ask);
 }
 
 #[test]
@@ -100,22 +130,29 @@ fn what_was_read_counts_only_while_the_shard_keeps_the_same_chains() {
     let order = signed(ingress(1, 1, b"put".to_vec()));
     let mut callers = Callers::default();
     callers.hear(&order.keys().unwrap(), Time::ZERO);
-    let docket = Docket::abridged(Gist::of(order.clone()), order.encode(), &callers);
+    let docket = Docket::abridged(
+        Gist::of(order.clone(), Level::FIRST),
+        order.encode(),
+        &callers,
+    );
     assert!(docket.as_bytes().len() < order.encode().len());
-    let first = docket.read(&callers).unwrap();
+    let first = docket.read(Legend::new(&callers, Level::FIRST)).unwrap();
     assert_eq!(**first, order);
-    let unknown = docket.read(&Callers::default());
+    let unknown = docket.read(Legend::new(&Callers::default(), Level::FIRST));
     assert_eq!(unknown.map(drop), Err(Illegible::Unknown), "none by it");
     // Another ledger's copy of the same chain is as good.
     let mut alike = Callers::default();
     alike.hear(&order.keys().unwrap(), Time::ZERO);
-    assert!(Arc::ptr_eq(&first, &docket.read(&alike).unwrap()));
+    assert!(Arc::ptr_eq(
+        &first,
+        &docket.read(Legend::new(&alike, Level::FIRST)).unwrap()
+    ));
     // The number stands for another's chain there.
     let mut others = Callers::default();
     let other = SignedIngress::sign(&key(2), &whom(), ingress(1, 1, Vec::new()));
     others.hear(&other.chain(), Time::ZERO);
     others.sit(&vouchers(), Time::ZERO);
-    let theirs = docket.read(&others).unwrap();
+    let theirs = docket.read(Legend::new(&others, Level::FIRST)).unwrap();
     assert_ne!(**theirs, order);
     let spoken = theirs.spoken((&shard(), &others), Time::ZERO, &KEYS);
     assert_eq!(spoken.map(|_| ()), Err(Forgery::Sender), "a forgery");
@@ -128,10 +165,19 @@ fn an_order_whose_writer_is_kept_as_a_user_alone_travels_whole() {
     let mut callers = Callers::default();
     callers.hear_user(&order.chain(), Time::ZERO);
     let order = Order::Command(order);
-    let docket = Docket::abridged(Gist::of(order.clone()), order.encode(), &callers);
+    let docket = Docket::abridged(
+        Gist::of(order.clone(), Level::FIRST),
+        order.encode(),
+        &callers,
+    );
     assert_eq!(docket.as_bytes(), order.encode(), "no number is its own");
-    assert_eq!(**docket.read(&callers).unwrap(), order);
-    let anew = Docket::from(docket.as_bytes()).read(&callers).unwrap();
+    assert_eq!(
+        **docket.read(Legend::new(&callers, Level::FIRST)).unwrap(),
+        order
+    );
+    let anew = Docket::from(docket.as_bytes())
+        .read(Legend::new(&callers, Level::FIRST))
+        .unwrap();
     assert_eq!(**anew, order, "as every other member reads it");
 }
 
@@ -152,7 +198,7 @@ fn whether_an_order_speaks_is_asked_of_the_time_and_the_shard_each_time() {
     let batch = SignedBatch::delegated(chain, &key(2), &whom(), many.clone()).unwrap();
     for (order, count) in [(Order::Command(one), 1), (Order::Batch(batch), 2)] {
         let gist = Docket::new(order.encode())
-            .read(&Callers::default())
+            .read(Legend::new(&Callers::default(), Level::FIRST))
             .unwrap();
         let mut callers = Callers::default();
         callers.sit(&vouchers(), Time::ZERO);
@@ -172,7 +218,7 @@ fn whether_an_order_speaks_is_asked_of_the_time_and_the_shard_each_time() {
 
 #[test]
 fn a_user_s_request_is_asked_of_the_time_the_name_and_the_face_each_time() {
-    let asked = Asked::of(&asking(&key(1)));
+    let asked = Asked::of(&asking(&key(1)), Level::FIRST);
     let call = asked.request().unwrap();
     let on =
         |name, face, now| asked.is_by_user(call, (name, face), (Deadline::from_millis(now), &KEYS));
@@ -183,7 +229,7 @@ fn a_user_s_request_is_asked_of_the_time_the_name_and_the_face_each_time() {
     assert_eq!(on("other", Face::Procedures, 9), Err(Unproven::Another));
     assert_eq!(on("games", Face::Handler, 9), Err(Unproven::Another));
     assert_eq!(on("games", Face::Procedures, 9), Ok(()));
-    let stolen = Asked::of(&asking(&key(2)));
+    let stolen = Asked::of(&asking(&key(2)), Level::FIRST);
     let theirs = stolen.is_by_user(
         stolen.request().unwrap(),
         ("games", Face::Procedures),
@@ -196,11 +242,11 @@ fn a_user_s_request_is_asked_of_the_time_the_name_and_the_face_each_time() {
 fn an_ingress_asks_what_its_command_says() {
     let put = Command::Kv(WriteBatch::new().put("a", "1"));
     let bytes = put.clone().encode().unwrap().payload().to_vec();
-    let asked = Asked::of(&ingress(1, 1, bytes));
+    let asked = Asked::of(&ingress(1, 1, bytes), Level::FIRST);
     assert_eq!(asked.command(), Some(put));
     assert!(!asked.installs() && asked.decides().is_none());
     assert_eq!(asked.request(), None, "it calls no app");
-    let garbled = Asked::of(&ingress(1, 1, b"junk".to_vec()));
+    let garbled = Asked::of(&ingress(1, 1, b"junk".to_vec()), Level::FIRST);
     assert_eq!((garbled.command(), garbled.request()), (None, None));
 }
 

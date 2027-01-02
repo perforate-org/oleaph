@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use self::level::{Level, Made, Source};
+use self::level::{Level, Source};
 use super::Answer;
 use crate::plan::Step;
 use crate::query::{Found, Query};
@@ -27,10 +27,13 @@ pub struct Pages {
     /// one led to too many to go on with at once. The last is told first.
     levels: Vec<Level>,
     /// The steps from there on that go by what rows before came to.
-    stations: BTreeMap<usize, Station>,
+    stations: Stations,
     /// How many rows the first page of a level begins with.
     first: NonZeroUsize,
 }
+
+/// The steps that go by what rows before came to, by their places.
+type Stations = BTreeMap<usize, Station>;
 
 /// What a step keeps from one page to the next.
 #[derive(Debug, Clone)]
@@ -143,35 +146,27 @@ impl Pages {
             {
                 let _over = self.levels.pop();
             }
-            let mut run = query.begun(graph);
             let Some(level) = self.levels.last_mut() else {
+                let run = query.begun(graph);
                 let lease = run.take(0)?;
                 return Ok(Found::came(query, run, Vec::new(), lease));
             };
-            let next = level.next();
-            let count = next.len();
-            let mut stations = self.stations.clone();
-            let rows = level.reached(next.clone());
-            let rows = match carried(query, &mut run, rows, &mut stations).await {
-                // Each may lead to many.
-                Err(Broken::TooMany | Broken::Fault(Fault::Crowded)) if count > 1 => {
-                    level.shrink(count);
-                    continue;
-                }
+            let mut next = level.next();
+            let fitted = fitted((query, graph), level, &self.stations, &mut next).await;
+            let (run, rows, stations) = match fitted {
                 Err(broken @ (Broken::TooMany | Broken::Fault(Fault::Crowded))) => {
-                    drop(run);
                     let made = self.stepped(query, graph, next).await?;
                     self.levels.push(made.ok_or(broken)?);
                     continue;
                 }
-                rows => rows?,
+                fitted => fitted?,
             };
             self.stations = stations;
-            let lease = run.take(Weigh::weigh_all(&rows))?;
-            match level.made(count, (rows, lease), steps.len()) {
-                Made::Page(rows, lease) => return Ok(Found::came(query, run, rows, lease)),
-                Made::Many(made) => self.levels.push(made),
-            }
+            let held = run.take(Weigh::weigh_all(&rows))?;
+            let (page, rest) = level.made(next.len(), (rows, held), steps.len());
+            self.levels.extend(rest);
+            let lease = run.take(Weigh::weigh_all(&page))?;
+            return Ok(Found::came(query, run, page, lease));
         }
     }
 
@@ -244,13 +239,37 @@ impl Station {
     }
 }
 
+/// What `next`, rows of `level`, come to in the end, and what the `stations` keep
+/// then. Each may lead to many: as long as that is too much, only the first half
+/// of `next` stays.
+async fn fitted<'q, G: Parted>(
+    (query, graph): (&'q Query, &'q G),
+    level: &Level,
+    stations: &Stations,
+    next: &mut Vec<Row>,
+) -> Result<(Run<'q, G>, Vec<Row>, Stations), Broken<G::Error>> {
+    loop {
+        let mut run = query.begun(graph);
+        let mut stations = stations.clone();
+        let rows = level.reached(next.clone());
+        let rows = carried(query, &mut run, rows, &mut stations).await;
+        let half = next.len().midpoint(0);
+        match rows {
+            Err(Broken::TooMany | Broken::Fault(Fault::Crowded)) if half > 0 => {
+                next.truncate(half);
+            }
+            rows => return Ok((run, rows?, stations)),
+        }
+    }
+}
+
 /// What some rows that `reached` a step of `query` come to in the end, by what
 /// the `stations` kept.
 async fn carried<G: Parted>(
     query: &Query,
     run: &mut Run<'_, G>,
     mut reached: Reached,
-    stations: &mut BTreeMap<usize, Station>,
+    stations: &mut Stations,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let steps = query.steps();
     let spread = query.over(run.graph());

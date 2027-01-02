@@ -98,6 +98,30 @@ target = "docs/bft.md#change-the-committee"
 quote = "Shards that [believe this one](commands.md#committees) learn of the change by themselves."
 
 [[spec]]
+target = "docs/bft.md#levels"
+quote = "Once every member told that it knows the next one, `renew` prints `level raise`"
+
+[[spec]]
+target = "docs/bft.md#levels"
+quote = "a member whose release does not know the level stops, and goes on once its release does."
+
+[[spec]]
+target = "docs/bft.md#levels"
+quote = "It never does a command otherwise than the others."
+
+[[spec]]
+target = "docs/bft.md#levels"
+quote = "`level lower` also holds the level, until `level resume` or `level raise`."
+
+[[spec]]
+target = "docs/bft.md#levels"
+quote = "A node can go back to the release before once its disk holds the shard as it is since."
+
+[[spec]]
+target = "docs/bft.md#levels"
+quote = "A new shard starts on level 1."
+
+[[spec]]
 target = "docs/bft.md#the-registry"
 quote = "It checks each record it reads by one member's proof, or by `f + 1` members that agree."
 

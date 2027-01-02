@@ -17,6 +17,7 @@
 //! keys files
 //! archive <days>
 //! restored <hash>
+//! level <n>
 //! ```
 //!
 //! A member's vote key is the one it votes with in the shard's first epoch,
@@ -118,6 +119,12 @@
 //! controllers as the charter says; what the other decided since stays
 //! where it is.
 //!
+//! A charter with a `level` line starts the shard on that level: what it does
+//! by it, every member's release must know. Without one it starts on the first,
+//! so that members of every release read the charter alike. Its committee
+//! raises it later, as each change of the committee may (see
+//! `oleaph-node`'s proposals).
+//!
 //! Keys are as `oleaph key` prints them. An operator is one word, and no
 //! operator runs two members: a committee tolerates a third of its
 //! members failing only when they fail apart.
@@ -148,6 +155,7 @@ use oleaph_bft::{
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Principal, ResistantKey, Trust, VerifyingKey, from_hex};
+use oleaph_levels::{Course, Heading, Level, Turn};
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Naming, Tenants};
 use oleaph_meta::{Chartered, SpaceName};
@@ -191,6 +199,8 @@ pub struct Charter {
     archived: Option<NonZeroU32>,
     /// The name of the state it starts from, if that is another's.
     restored: Option<ChunkHash>,
+    /// The level it starts on.
+    level: Level,
 }
 
 /// What is wrong with a charter.
@@ -296,6 +306,9 @@ pub enum Problem {
     /// A second `archive` line.
     #[error("a charter says once how long archives keep the shard")]
     SecondArchive,
+    /// A second `level` line.
+    #[error("the file says once which level the shard is on")]
+    SecondLevel,
     /// A second `restored` line.
     #[error("a charter starts from one state")]
     SecondState,
@@ -365,10 +378,10 @@ impl std::fmt::Display for Form {
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
-                 `keys files`, `archive <days>` or `restored <hash>`"
+                 `keys files`, `archive <days>`, `restored <hash>` or `level <n>`"
             }
             Self::Proposal => {
-                "`shard <id>`, `epoch <n>`, \
+                "`shard <id>`, `epoch <n>`, `level raise|lower|settle|hold|resume`, \
                  `member <id> <addr> <transport key> <vote key> <operator>` or \
                  `endorsement <id> <signature>`"
             }
@@ -420,9 +433,44 @@ pub fn read_lines(
 ///
 /// When `id` spells no shard, or `shard` holds one.
 pub fn shard_line(shard: &mut Option<ShardId>, id: &str) -> Result<(), Problem> {
-    let id = id.parse().map_err(|_| Problem::Unreadable)?;
-    match shard.replace(ShardId::new(id)) {
+    match shard.replace(named_shard(id)?) {
         Some(_) => Err(Problem::SecondShard),
+        None => Ok(()),
+    }
+}
+
+/// The shard that `word` names.
+fn named_shard(word: &str) -> Result<ShardId, Problem> {
+    let id = word.parse().map_err(|_| Problem::Unreadable)?;
+    Ok(ShardId::new(id))
+}
+
+/// What a namespace may use of a shared shard: `each` and `more` commands, and
+/// of what it `holds` the most bytes, and the most in all.
+fn quota_line(each: &str, more: &str, holds: &[&str]) -> Result<Quota, Problem> {
+    let number = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
+    let bytes = |word: &str| {
+        let bytes = word.parse::<Ceiling>().map_err(|_| Problem::Unreadable)?;
+        Ok(bytes.bytes().get())
+    };
+    let used = Quota::new(number(each)?, number(more)?);
+    Ok(match holds {
+        [] => used,
+        [most] => used.holding(bytes(most)?),
+        [most, all, ..] => used.holding(bytes(most)?).holding_in_all(bytes(all)?),
+    })
+}
+
+/// Takes how `word` says the level goes on into `turn`, which no line said
+/// before.
+///
+/// # Errors
+///
+/// When `word` is no [`Turn`], or `turn` holds one.
+pub fn turn_line(turn: &mut Option<Turn>, word: &str) -> Result<(), Problem> {
+    let word = word.parse().map_err(|_| Problem::Unreadable)?;
+    match turn.replace(word) {
+        Some(_) => Err(Problem::SecondLevel),
         None => Ok(()),
     }
 }
@@ -491,6 +539,7 @@ struct Draft {
     keys_in: Option<KeysIn>,
     archived: Option<NonZeroU32>,
     restored: Option<ChunkHash>,
+    level: Option<Level>,
     till: Option<Till>,
     stewards: BTreeSet<Principal>,
     openers: BTreeSet<Principal>,
@@ -503,24 +552,11 @@ impl Draft {
         match words {
             ["shard", id] => shard_line(&mut self.shard, id),
             ["registry"] => self.keep(Keeps::Registry),
-            ["shared", directory] => {
-                let directory = directory.parse().map_err(|_| Problem::Unreadable)?;
-                self.keep(Keeps::Shared(Shared::new(ShardId::new(directory))))
-            }
+            ["shared", directory] => self.keep(Keeps::Shared(Shared::new(named_shard(directory)?))),
             ["shared", directory, each, more, holds @ ..] if holds.len() < 3 => {
-                let number = |word: &str| word.parse().map_err(|_| Problem::Unreadable);
-                let shared = Shared::new(ShardId::new(number(directory)?));
-                let used = Quota::new(number(each)?, number(more)?);
-                let bytes = |word: &str| {
-                    let bytes = word.parse::<Ceiling>().map_err(|_| Problem::Unreadable)?;
-                    Ok(bytes.bytes().get())
-                };
-                let quota = match holds {
-                    [] => used,
-                    [most] => used.holding(bytes(most)?),
-                    [most, all, ..] => used.holding(bytes(most)?).holding_in_all(bytes(all)?),
-                };
-                self.keep(Keeps::Shared(shared.on(quota)))
+                let used = quota_line(each, more, holds)?;
+                let shared = Shared::new(named_shard(directory)?);
+                self.keep(Keeps::Shared(shared.on(used)))
             }
             ["prepaid", cashier, unit, held, days, grace @ ..] if grace.len() < 2 => {
                 let cashier = cashier.parse().map_err(|_| Problem::Unreadable)?;
@@ -594,6 +630,14 @@ impl Draft {
                     None => Ok(()),
                 }
             }
+            ["level", level] => {
+                let level = level.parse().map_err(|_| Problem::Unreadable)?;
+                let level = Level::new(level).ok_or(Problem::Unreadable)?;
+                match self.level.replace(level) {
+                    Some(_) => Err(Problem::SecondLevel),
+                    None => Ok(()),
+                }
+            }
             _ => Err(Problem::Unknown(Form::Charter)),
         }
     }
@@ -663,6 +707,7 @@ impl Draft {
             keys_in: self.keys_in.unwrap_or_default(),
             archived: self.archived,
             restored: self.restored,
+            level: self.level.unwrap_or(Level::FIRST),
         })
     }
 }
@@ -769,19 +814,19 @@ impl Charter {
     }
 
     /// The terms the shard starts on: proven grounds, its apps controlled
-    /// by whom the charter names.
+    /// by whom the charter names, and the level that it names.
     ///
     /// A shard many spaces share follows their directory, once it
     /// believes the directory's committee. A directory follows itself, as it
     /// acts on what its shards prove.
     #[must_use]
     pub fn terms(&self) -> Terms {
-        let terms = self
-            .controllers
-            .iter()
-            .fold(Terms::first().with(Setting::Prove), |terms, controller| {
-                terms.with(Setting::Control(*controller))
-            });
+        let first = Terms::first()
+            .on(Heading::new(Course::settled_on(self.level)))
+            .with(Setting::Prove);
+        let terms = self.controllers.iter().fold(first, |terms, controller| {
+            terms.with(Setting::Control(*controller))
+        });
         match &self.keeps {
             Keeps::Shared(rules) => terms.with(Setting::Follow(rules.directory())),
             Keeps::Directory(_) => {
@@ -1106,6 +1151,31 @@ mod tests {
             }),
             "once"
         );
+    }
+
+    //= docs/bft.md#levels
+    //# A new shard starts on level 1.
+    #[test]
+    fn a_charter_may_start_its_shard_on_a_later_level() {
+        let data = format!("shard 1\n{}", member(1, "a"));
+        let level = |text: &str| {
+            let charter = Charter::parse(text).unwrap();
+            charter.terms().heading()
+        };
+        assert_eq!(level(&data).to_string(), "level 1", "without the line");
+        let third = format!("{data}\nlevel 3");
+        assert_eq!(level(&third).to_string(), "level 3");
+        for (line, problem) in [
+            ("level 3", Problem::SecondLevel),
+            ("level 0", Problem::Unreadable),
+            ("level raise", Problem::Unreadable),
+        ] {
+            assert_eq!(
+                Charter::parse(&format!("{third}\n{line}")),
+                Err(CharterError::Line { line: 4, problem }),
+                "{line}"
+            );
+        }
     }
 
     #[test]

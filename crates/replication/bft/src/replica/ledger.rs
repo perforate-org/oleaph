@@ -15,6 +15,7 @@ use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_feed::Done;
 use oleaph_jobs::Issuer;
+use oleaph_levels::Heading;
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
@@ -28,8 +29,8 @@ use oleaph_storage::{
     Gathered, Gathering, Gathers as _, Housing as _, PagedError, Shelf, Shelved, Window,
 };
 
+use self::bearing::Bearing;
 use self::brought::Shares as _;
-pub(crate) use self::course::Course;
 pub(crate) use self::group::Tries;
 use self::group::{Becomes, Group, Trying as _, Writing as _};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, Waited, in_memory};
@@ -57,18 +58,19 @@ use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Drawn, Keeps, KeysIn, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
-use crate::checkpoint::{Framed, Height, Interval, Milestone};
-use crate::committee::{Committee, Vouchers};
+use crate::checkpoint::{Checkpoints, Framed, Height, Interval, Milestone};
+use crate::committee::Running;
+use crate::committee::{Change, Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::chances::Chances;
 use crate::order::{
-    Asked, Docket, Drew, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing,
+    Asked, Docket, Drew, Forgery, Gist, Illegible, Ingress, IngressId, Legend, Order, Passing,
 };
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::{Epoch, Time};
 
+mod bearing;
 mod brought;
-mod course;
 mod group;
 mod haul;
 mod parted;
@@ -117,7 +119,7 @@ pub struct Ledger {
     /// How many blocks it applied.
     height: Height,
     /// Where its state comes from, and when it is kept.
-    course: Course,
+    course: Checkpoints,
     writers: Writers,
     trust: Trust,
     /// Its space's name, if its charter gives it one.
@@ -157,6 +159,8 @@ pub struct Ledger {
     /// the root cannot say the state.
     keeping: Option<Milestone>,
     brink: Brink,
+    /// How it goes from one level to the next, which no root shows.
+    bearing: Bearing,
     /// What changed it but heights.
     upkeep: Upkeep,
 }
@@ -204,7 +208,7 @@ impl Ledger {
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
-            course: Course::CHARTERED,
+            course: Checkpoints::CHARTERED,
             touched: Touched::default(),
             done: Vec::new(),
             spaces: Spaces::default(),
@@ -215,6 +219,7 @@ impl Ledger {
             before: Before::NONE,
             keeping: None,
             brink: Brink::Unasked,
+            bearing: Bearing::default(),
             upkeep: Upkeep::default(),
         }
     }
@@ -231,7 +236,7 @@ impl Ledger {
         let nothing = (&Receipts::new(), &Imports::default());
         let tree = StateTree::grown(&state, sapling, nothing, apps.all_came_to())?;
         Ok(Self {
-            course: Course::PARTED,
+            course: Checkpoints::PARTED,
             apps,
             ..Self::over(state, tree).on(terms)
         })
@@ -246,7 +251,7 @@ impl Ledger {
     pub fn awaiting(shard: ShardId) -> Self {
         let unknown = Shard::whole(SpaceId::DEFAULT, shard);
         Self {
-            course: Course::AWAITED,
+            course: Checkpoints::AWAITED,
             ..Self::new(ShardState::new(unknown, KvState::default()))
         }
     }
@@ -298,6 +303,30 @@ impl Ledger {
             name: Some(name.into()),
             ..self
         }
+    }
+
+    /// The same ledger, whose member runs the release that `running` says: it
+    /// stops where the shard goes on to a level which that does not know.
+    #[must_use]
+    pub fn running(self, running: Running) -> Self {
+        let bearing = Bearing::new(running);
+        Self { bearing, ..self }
+    }
+
+    /// Which level the shard does commands by, and the release its member runs.
+    pub(crate) const fn bearing(&self) -> (Heading, Running) {
+        (self.terms.heading(), self.bearing.running())
+    }
+
+    /// The change that ended the epoch at the height it applied last, if one
+    /// did, once.
+    pub(crate) fn take_ended(&mut self) -> Option<Change> {
+        self.bearing.take_ended()
+    }
+
+    /// What it reads the commands of its next height by.
+    const fn legend(&self) -> Legend<'_> {
+        Legend::new(&self.callers, self.terms.course().level())
     }
 
     /// The chains of keys its writers sent lately.
@@ -392,6 +421,7 @@ impl Ledger {
             graph,
             (before, held),
         ) = stored.decode().map_err(undecodable)?;
+        self.bearing.follows(&terms)?;
         let beside = (&receipts, &imports);
         let tree = StateTree::planted((&state, graph, cuts), beside, apps.all_came_to())
             .map_err(Fault::from)?;
@@ -517,6 +547,7 @@ impl Ledger {
         vouchers: &Vouchers,
         value: Option<Value>,
     ) -> Result<Version, Fault> {
+        self.bearing.begin(&self.terms)?;
         let began = self.state.kv().version();
         self.height = self.height.next().unwrap_or(self.height);
         let read = (self.height, dockets.iter().copied());
@@ -579,44 +610,8 @@ impl Ledger {
         self.taken = None;
         self.tries = Tries::default();
         self.forget_owed()?;
+        self.bearing.go_on(&mut self.terms)?;
         Ok(settled)
-    }
-
-    /// Counts `command`, which ingress `id` carries, against the quota and by
-    /// the length in `metered`, if any, for the space of this shard that
-    /// it is of. What becomes of one past the quota is the inner error.
-    fn charge(
-        &mut self,
-        (id, expiry): (IngressId, Time),
-        metered: Option<(Quota, usize)>,
-        command: &Command,
-    ) -> Result<Result<(), Settled>, Fault> {
-        let Some(metered) = metered else {
-            return Ok(Ok(()));
-        };
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        let counted = self.spaces.charge(on, metered, command)?;
-        Ok(counted.map_err(|disallowed| {
-            self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
-            Settled::Disallowed(disallowed)
-        }))
-    }
-
-    /// Writes down what the spaces that share the shard used in the
-    /// height, and what they hold after it: once, after its commands, and
-    /// before each errand among them.
-    fn record_used(&mut self) -> Result<(), Fault> {
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        let batch = self.spaces.used(on, self.commands.quota())?;
-        self.record(batch).map(|()| self.spaces.written())
-    }
-
-    /// Writes down by how much what the shard holds for the spaces that
-    /// share it grew by what was shown to it.
-    fn record_moved(&mut self) -> Result<(), Fault> {
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        let batch = self.spaces.moved(on, self.commands.quota())?;
-        self.record(batch).map(|()| self.spaces.written())
     }
 
     /// Writes `batch`, of what the shard keeps for its spaces, if it says
@@ -853,7 +848,7 @@ impl Ledger {
     }
 
     /// Where its state comes from, and when it is kept.
-    pub(crate) const fn course(&self) -> Course {
+    pub(crate) const fn course(&self) -> Checkpoints {
         self.course
     }
 
@@ -1005,6 +1000,7 @@ impl Ledger {
         let (graph, roots) = haul.graph(|list| self.tree.renewal(own, list))?;
         let ((shard, receipts, imports, apps, terms, _annals, callers, draws), before) =
             decode(haul.framed(), keys, graph).map_err(undecodable)?;
+        self.bearing.follows(&terms)?;
         let held = (&receipts, &imports);
         // The tree has the keys by now.
         let mut touched = Touched::default();
@@ -1067,6 +1063,7 @@ impl Ledger {
         let _settled = self.run(time, &dockets, vouchers, value)?;
         let _posted = self.take_posted();
         let _logged = self.take_logged();
+        let _ended = self.take_ended();
         self.keeping = kept;
         Ok(())
     }
@@ -1104,9 +1101,10 @@ impl Ledger {
         self.tree.outline(self.summary())
     }
 
-    /// The height it reached, and what it holds for its shard and its apps.
-    pub(super) fn into_part(self) -> (Height, FieldedShard, Apps) {
-        (self.height, self.state, self.apps)
+    /// The height it reached, and what it holds for its shard and its apps, on
+    /// its terms.
+    pub(super) fn into_part(self) -> ((Height, Terms), FieldedShard, Apps) {
+        ((self.height, self.terms), self.state, self.apps)
     }
 
     /// The state it holds, its keys and its graph.
@@ -1298,8 +1296,7 @@ impl Ledger {
     }
 
     /// What becomes of the command `docket` holds, in a block made at `time`
-    /// by the committee of `vouchers`. A change it takes as made: only the
-    /// core knows whether the committee made it.
+    /// by the committee of `vouchers`.
     ///
     /// # Errors
     ///
@@ -1312,7 +1309,7 @@ impl Ledger {
     ) -> Result<Becomes, Fault> {
         // Grounds that do not decode ground nothing.
         let grounded = |grounds: &[u8]| Grounds::decode(grounds).unwrap_or_default();
-        let gist = match docket.read(&self.callers) {
+        let gist = match docket.read(self.legend()) {
             Ok(gist) => gist,
             Err(Illegible::Unknown) => return Ok(Settled::Forged(Forgery::Unknown).into()),
             Err(Illegible::Garbled) => return Ok(Settled::Garbled.into()),
@@ -1329,7 +1326,7 @@ impl Ledger {
                 self.write_gathered()?;
                 self.settle_import(&gist, time, &grounded(grounds))?
             }
-            Order::Change(change) => Settled::Change(change.epoch()),
+            Order::Change(change) => self.bearing.end(change, vouchers),
             Order::Endorse(..) | Order::Reshape(..) | Order::Next(_) => Settled::Endorsed,
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
@@ -1499,7 +1496,9 @@ impl Ledger {
                 return Ok(Settled::Forbidden(sender).into());
             }
         }
-        let wanted = self.commands.wanted(ingress, asked);
+        let wanted = self
+            .commands
+            .wanted((ingress, self.terms.course().level()), asked);
         let metered = wanted.metered();
         let signed = (sender, moment(self.receipts.now()));
         let wanted = wanted.apart(self.state.kv(), signed, grounds);

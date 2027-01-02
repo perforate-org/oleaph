@@ -9,7 +9,12 @@ use crate::order::Order;
 /// Member `node`'s key for the epoch after, as a member offers it.
 fn post(node: u64) -> Post {
     let next = (Tenure::Next, &key_in(node, 1));
-    let next = NextKey::sign(&key(node), DOMAIN, NodeId::new(node), next);
+    let next = NextKey::sign(
+        &key(node),
+        DOMAIN,
+        (NodeId::new(node), oleaph_levels::Release::OURS),
+        next,
+    );
     Post::of(&Order::Next(next)).unwrap()
 }
 

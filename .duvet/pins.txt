@@ -1,3 +1,4 @@
+ed941f98f974c33d crates/access/charter/src/lib.rs a_charter_may_start_its_shard_on_a_later_level
 2ff9ae959c14e50c crates/access/client/letters/src/letter.rs a_letter_that_was_changed_is_not_opened
 253bb8d45157cb65 crates/access/client/letters/src/mail/tests.rs a_node_in_between_changes_nothing_that_is_believed
 65271211080ebcfe crates/access/client/live/src/ears/tests.rs who_alone_says_that_it_changed_three_times_is_asked_last
@@ -24,6 +25,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
 b236c372a66242e9 crates/access/client/src/direct/tests/ahead.rs a_call_that_only_reads_across_shards_draws_what_its_client_chose
+b6f74d5c84473f22 crates/access/client/src/direct/tests/ahead/paying.rs of_two_that_want_seats_on_two_shards_one_pays
 c381fc9d44b1bbd3 crates/access/client/src/direct/tests/fast.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
 7c29151f89fcf8b4 crates/access/client/src/direct/tests/fetching.rs a_call_carries_answers_only_where_they_are_sent_for
 b0e93c2ff58a9109 crates/access/client/src/direct/tests/fetching.rs a_call_sends_no_more_requests_than_it_may
@@ -131,6 +133,13 @@ aff57a7b57b69ea0 crates/access/gql/tests/queries/declared/enums.rs a_type_is_mad
 cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_as_long_as_what_is_of_it
 1a356c7b161c5ea1 crates/access/gql/tests/queries/declared/enums.rs a_type_that_only_an_expression_names_stays_too
 08200a048b228f55 crates/access/gql/tests/queries/declared/enums.rs labels_are_in_the_order_that_their_type_says
+3b27084e7652f28e crates/access/gql/tests/queries/declared/functions/after.rs a_trigger_does_what_someone_may_do
+58dce8ea8d417c4d crates/access/gql/tests/queries/declared/functions/after.rs a_trigger_keeps_rows_from_being_written
+1ecb259992278e46 crates/access/gql/tests/queries/declared/functions/after.rs a_trigger_reads_all_rows_that_were_written
+5fb5a8be1f4996fa crates/access/gql/tests/queries/declared/functions/after.rs triggers_are_called_once_rows_are_written
+c2158295d0222477 crates/access/gql/tests/queries/declared/functions/after.rs triggers_have_others_called
+eac64af209d520cf crates/access/gql/tests/queries/declared/functions/after.rs triggers_without_an_end_are_stopped
+19d5d830acd82bf3 crates/access/gql/tests/queries/declared/functions/after.rs what_a_statement_returns_is_what_it_wrote
 1cede0084e423a35 crates/access/gql/tests/queries/declared/functions/rows.rs the_rows_of_a_table_need_that
 232c037eb2b32102 crates/access/gql/tests/queries/declared/functions/steps.rs a_call_is_what_the_steps_come_to
 3b87f83402274583 crates/access/gql/tests/queries/declared/functions/steps.rs what_a_function_raises_fails_the_statement_where_it_is_reached
@@ -295,6 +304,7 @@ ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_wr
 d06a2efa0f5cd335 crates/checks/sim/tests/sim/simulation.rs random_faults_never_lose_an_acknowledged_write
 630e35e1ca338fcd crates/checks/sim/tests/sim/simulation.rs the_same_seed_replays_the_same_run
 c4498f0c41b55c60 crates/checks/sim/tests/sim/transactions.rs a_power_loss_of_every_node_leaves_no_transfer_across_shards_by_half
+2defad53c2ee238e crates/codec/levels/src/heading.rs a_level_that_went_back_stays_until_told
 f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 7894f0884af00268 crates/crypto/jobs/tests/machines.rs a_machine_has_the_rights_it_was_given
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
@@ -537,8 +547,10 @@ e46d7190e6256dfa crates/node/tests/console/apps/logs.rs a_controller_reads_what_
 2e2ef91080e6483c crates/node/tests/console/apps/logs.rs a_controller_sends_what_a_space_logged_on
 763360dbf8436949 crates/node/tests/console/apps/logs.rs an_operator_reads_what_happened_to_the_node
 d804ff6654b73c7d crates/node/tests/console/apps/migrations.rs an_app_changes_its_data_while_it_runs_and_goes_back
+df61a79290ad5757 crates/node/tests/console/apps/paying.rs a_timer_waits_for_who_pays
 5ff946e3c77f2774 crates/node/tests/console/apps/paying.rs an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead
-ce8f78c4953762e8 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_only_one_pays
+7839b773bf82aa17 crates/node/tests/console/apps/paying.rs an_app_that_a_daemon_calls_pays_too
+c01efdd0fd66fe64 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_only_one_pays
 c6dab65db347a889 crates/node/tests/console/apps/rollout.rs a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard
 acf827d863bb8fd5 crates/node/tests/console/archive.rs a_bft_space_starts_again_as_a_new_one_as_of_a_moment
 c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it
@@ -566,7 +578,7 @@ c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects
 26132b7b1f2b648b crates/node/tests/console/gql.rs the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors
 8d122662e2464afe crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
-68d56877b6c11a11 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
+4263494858057df2 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
 a7516de178e35cc7 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained
 16b3d5d4139a0f21 crates/node/tests/console/nodes.rs a_node_splits_a_shard_that_outgrows_its_ceiling
 da358f333fd7bcef crates/node/tests/console/nodes.rs the_console_tells_which_node_may_stop_and_on_which_level_the_cluster_is
@@ -676,9 +688,12 @@ afc161899df4e597 crates/replication/bft/src/dag/member/replica/tests.rs a_replic
 e06ce503da1a8e03 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_replica_takes_no_more_in_than_it_has_room_for
 b03452643b181803 crates/replication/bft/src/dag/member/replica/tests/lost.rs a_member_whose_disk_lost_something_votes_again_only_with_another_key
 e94e7b96d9a10c9b crates/replication/bft/src/dag/member/replica/tests/lost.rs what_a_disk_lost_stays_until_the_member_votes_again
+f73e1148f4d6dc26 crates/replication/bft/src/dag/member/replica/tests/renew/levels.rs a_committee_whose_members_all_know_the_next_level_goes_on_to_it
 6ca2befe5906a7b1 crates/replication/bft/src/dag/member/tests.rs members_whose_nodes_allow_them_less_memory_go_on_as_the_others
 f5ae09eda9ea6146 crates/replication/bft/src/dag/member/tests/change.rs a_change_that_a_member_far_away_must_consent_to_completes
 10f1c95a9bdf668e crates/replication/bft/src/dag/member/tests/draws.rs whatever_is_lost_each_height_has_one_value_and_no_two_the_same
+ed0284a2328b9cc8 crates/replication/bft/src/dag/member/tests/levels.rs a_member_goes_back_to_the_release_before_once_the_level_did
+60d1578b1337a740 crates/replication/bft/src/dag/member/tests/levels.rs a_member_that_does_not_know_the_level_stops_until_its_release_does
 1737cbf20e5ce1a6 crates/replication/bft/src/dag/member/tests/settle.rs a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed
 d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_that_lags_takes_no_block_once_its_committee_went_on
 14078837ec1a281a crates/replication/bft/src/replica/ledger/tests.rs only_a_writer_writes_and_a_forgery_leaves_no_trace
@@ -876,6 +891,7 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 981c014c97348121 specs/leaving/leaving.qnt soon
 98b7b33eedb1b1c3 specs/letters/letters.qnt atMostOnce
 83be64cbd11ccfd9 specs/letters/letters.qnt ranWasSent
+177bd02240f843f7 specs/levels/epochs.qnt alike
 2987ebeeb6c5350b specs/levels/levels.qnt alike
 29ca16bf79aa4f9c specs/live/committee.qnt heldStands
 d151c8ad86c0bfaa specs/live/live.qnt noneMissed

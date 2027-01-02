@@ -617,6 +617,29 @@ fn a_replica_short_of_room_writes_the_image_its_keys_wait_for() {
     });
 }
 
+/// Keys return to memory as it has room, and read the same.
+#[test]
+fn a_replica_with_room_again_brings_its_keys_back() {
+    SimRuntime::with_seed(6).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        let _first = leader.replicate(put("a")).await.unwrap();
+        emptied(&leader).await;
+        let in_memory = || leader.read_local(|state| state.in_memory().total());
+        let paged = in_memory();
+        let back = || leader.bring_back(&Spans::default(), Room::All).unwrap();
+        assert_eq!(back(), Restrata::Going);
+        assert!(
+            in_memory() > paged,
+            "{} is no more than {paged}",
+            in_memory()
+        );
+        assert_eq!(back(), Restrata::Settled);
+        assert_eq!(keys(&leader).len(), 1);
+    });
+}
+
 #[test]
 fn a_replica_lets_go_of_a_graph_that_nobody_looks_at() {
     SimRuntime::with_seed(6).block_on(async {

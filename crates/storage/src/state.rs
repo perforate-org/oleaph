@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::ops::{Bound, RangeInclusive};
-use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::Digest;
@@ -22,7 +21,7 @@ use crate::command::kept::Procedures;
 use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
 use crate::command::script::graphing::Graphless;
-use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
+use crate::command::two_phase::{Collect, Decide, Decided, Decision, Part, Prepare, Way, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::lifetime::{Expired, Lifetime, Stored};
@@ -34,20 +33,20 @@ use crate::version::{
 };
 
 pub use self::chunks::{Chunk, ChunkBytes, Chunks, Cut, Held, Uncut};
-use self::chunks::{HeldAt, append, clear, cut_after, put_record, read_record};
+use self::chunks::{HeldAt, clear, cut_after, past, put_record, read_record};
 use self::clock::{Clock, Stamped};
 use self::holding::charges::Charges;
 pub use self::holding::{Coming, Left, Notes, Trials, Tried, fits_in_area};
 use self::locks::Locks;
 pub use self::medium::InMemory;
 pub use self::medium::{
-    Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
-    Folded, Folding, Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History,
-    Housing, Keeping, KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend,
-    Mending, Merged, Merging, Named, Naming, Older, Outgrown, Paged, PagedCheckpoint, PagedError,
-    PagedRange, Parted, Parting, Past, Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved,
-    Shelving, Sowing, Sown, Sows, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept,
-    Trailing, Unlisted, Unshown, Versions, Written,
+    Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Entered, Fielded,
+    FieldedRange, Folded, Folding, Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers,
+    History, Housing, Keeping, KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange,
+    Mend, Mending, Merged, Merging, Named, Naming, Older, Outgrown, Paged, PagedCheckpoint,
+    PagedError, PagedRange, Parted, Parting, Past, Record, Refresh, Refreshed, Restrata, Returning,
+    Room, Shelf, Shelved, Shelving, Sowing, Sown, Sows, StateLeaves, Stock, Strata, StrataRange,
+    Stratified, Stretch, Sure, Swept, Trailing, Unlisted, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::noted::{Noted, Witness};
@@ -145,46 +144,6 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
 }
 
 impl<M: Eq> Eq for KvStateOn<M> {}
-
-impl<M: Housing> Housing for KvStateOn<M> {
-    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
-        self.keys.house(dir)
-    }
-
-    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        self.keys.extent(first, last)
-    }
-
-    fn shelving(&mut self) -> Option<Shelving> {
-        self.keys.shelving()
-    }
-
-    fn shelved(&mut self, shelved: &Shelved) {
-        self.keys.shelved(shelved);
-    }
-
-    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
-        self.keys.tidy(kept)
-    }
-}
-
-impl<M: Gathers> Gathers for KvStateOn<M> {
-    fn changed(&self) -> Footprint {
-        self.keys.changed()
-    }
-
-    fn waiting(&self) -> usize {
-        self.keys.waiting()
-    }
-
-    fn gathering(&self) -> Option<Gathering> {
-        self.keys.gathering()
-    }
-
-    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
-        self.keys.install(gathered)
-    }
-}
 
 impl KvStateOn<Fielded> {
     /// The leaves of its keys, as [`Fielded::digests`] gives them.
@@ -1217,6 +1176,17 @@ impl<M: Keys> KvStateOn<M> {
             .map(|()| transaction.read_at()))
     }
 
+    /// Whether what `part` read still is as it read it, and no transaction
+    /// prepared here is to change what it touches, or why not. What it does in
+    /// the graph is not looked at.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn stands(&self, part: &Part) -> Result<Result<(), Abort>, M::Error> {
+        self.check(self.version, part.transaction())
+    }
+
     /// Whether `transaction` may commit at `version`, at the clock's
     /// moment.
     fn check(
@@ -1719,10 +1689,13 @@ impl<M: Keys> KvStateOn<M> {
         state.lookback = lookback;
         state.clock = clock;
         let mut last = None;
-        for _ in 0..count {
-            let (key, history) = read_record(reader, version)?;
-            append(&mut state.keys, version, &mut last, (key, history)).sure()?;
-        }
+        let mut read = Ok(());
+        let records = (0..count).map_while(|_| {
+            let record = read_record(reader, version).and_then(|record| past(&mut last, record));
+            record.map_err(|error| read = Err(error)).ok()
+        });
+        state.keys.set_all(version, records).sure();
+        read?;
         state.locks = Locks::decode(reader, version)?;
         state.procedures = Procedures::decode(reader)?;
         state.transit = Transit::decode(reader, version)?;
@@ -1966,23 +1939,20 @@ impl<M: Keys> KvStateOn<M> {
             Ok(count) => count,
             Err(error) => return Ok(Err(error)),
         };
-        for _ in 0..count {
-            let (key, history) = match read_record(&mut chunk, self.version) {
-                Ok(record) => record,
-                Err(error) => return Ok(Err(error)),
-            };
-            let _first = first.get_or_insert_with(|| key.clone());
-            if let Err(error) = append(&mut self.keys, self.version, &mut last, (key, history))? {
-                return Ok(Err(error));
-            }
-        }
-        if let Err(error) = chunk.finish() {
-            return Ok(Err(error));
-        }
-        Ok(first
-            .zip(last)
-            .map(|(first, last)| first..=last)
-            .ok_or(DecodeError::Invalid))
+        let mut read = Ok(());
+        let records = (0..count).map_while(|_| {
+            let record = read_record(&mut chunk, self.version)
+                .and_then(|record| past(&mut last, record))
+                .map_err(|error| read = Err(error))
+                .ok()?;
+            let _first = first.get_or_insert_with(|| record.0.clone());
+            Some(record)
+        });
+        self.keys.set_all(self.version, records)?;
+        Ok(read
+            .and_then(|()| chunk.finish())
+            .and_then(|()| first.zip(last).ok_or(DecodeError::Invalid))
+            .map(|(first, last)| first..=last))
     }
 }
 

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use oleaph_levels::Level;
 use oleaph_storage::{AppName, Call, Command, Incoming, Method, WriteBatch};
 
 use super::{Drawing, Drew, KEPT, MOST};
@@ -38,7 +39,7 @@ fn asks(drawing: &Drawing, command: &Command, now: Time) -> bool {
         ingress(1, 1, payload),
     ));
     let docket = Docket::new(order.encode());
-    let given = drawing.asking(docket.clone(), &Gist::of(order), now);
+    let given = drawing.asking(docket.clone(), &Gist::of(order, Level::FIRST), now);
     given.as_bytes() != docket.as_bytes()
 }
 

@@ -126,13 +126,21 @@ impl Posts {
 #[cfg(test)]
 mod tests {
     use oleaph_consensus::NodeId;
+    use oleaph_levels::{Course, Heading, Level, Release};
 
     use super::Posts;
     use crate::committee::Endorsement;
+    use crate::committee::Running;
     use crate::dag::member::consents::Consents;
     use crate::dag::{Config, Given};
     use crate::fixture::{DOMAIN, change_to, key, vouchers};
     use crate::order::Order;
+
+    /// The course of the shard, and the release its member runs.
+    const ON: (Heading, Running) = (
+        Heading::new(Course::settled_on(Level::FIRST)),
+        Running::new(Release::OURS),
+    );
 
     /// Node 2's endorsement of a change that starts `epoch`.
     fn endorsed(epoch: u64) -> Vec<u8> {
@@ -152,7 +160,7 @@ mod tests {
         let consents = Consents::default();
         let mut posts = Posts::default();
         let mut hears = |from, sent: &[u8]| {
-            let took = posts.hear(NodeId::new(from), sent, consents.of(&config));
+            let took = posts.hear(NodeId::new(from), sent, consents.of(&config, ON));
             (took, posts.is_empty())
         };
         assert_eq!(hears(2, &endorsed(2)), (false, true), "of a later epoch");
@@ -166,15 +174,19 @@ mod tests {
         let mut consents = Consents::default();
         let mut posts = Posts::default();
         let sent = endorsed(1);
-        let hear = |at: &mut Posts, of: &Consents| at.hear(NodeId::new(2), &sent, of.of(&config));
+        let hear =
+            |at: &mut Posts, of: &Consents| at.hear(NodeId::new(2), &sent, of.of(&config, ON));
         assert!(posts.is_empty());
-        assert!(!posts.settle(consents.of(&config)), "none to settle");
+        assert!(!posts.settle(consents.of(&config, ON)), "none to settle");
         assert!(hear(&mut posts, &consents));
         assert!(!hear(&mut posts, &consents), "known");
-        assert!(!posts.settle(consents.of(&config)), "no height holds it");
+        assert!(
+            !posts.settle(consents.of(&config, ON)),
+            "no height holds it"
+        );
         assert!(!posts.is_empty());
         consents.note(&config, &sent);
-        assert!(posts.settle(consents.of(&config)));
+        assert!(posts.settle(consents.of(&config, ON)));
         assert!(posts.is_empty());
         assert!(!hear(&mut posts, &consents), "a height holds it");
     }
@@ -186,8 +198,8 @@ mod tests {
         let consents = Consents::default();
         let mut posts = Posts::default();
         let sent = endorsed_by(1, 1);
-        posts.give(&Given::new(sent.clone()).unwrap(), consents.of(&config));
-        assert!(posts.hear(NodeId::new(2), &endorsed(1), consents.of(&config)));
+        posts.give(&Given::new(sent.clone()).unwrap(), consents.of(&config, ON));
+        assert!(posts.hear(NodeId::new(2), &endorsed(1), consents.of(&config, ON)));
         assert_eq!(posts.beat(own), Vec::<Vec<u8>>::new(), "the first");
         assert_eq!(posts.beat(own), std::slice::from_ref(&sent));
         assert_eq!(posts.beat(own), [sent], "until a height holds it");

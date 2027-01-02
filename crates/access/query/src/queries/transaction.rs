@@ -437,7 +437,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let mut draft = Draft::resumed(&graph, before).by(latest);
         let mut answer = None;
         for edit in &edits {
-            let mut edited = Box::pin(edit.run(draft)).await.map_err(failed)?;
+            let mut edited = Box::pin(draft.run(edit)).await.map_err(failed)?;
             let answered = edited.answer(latest).await?;
             let (Answered::Named(unplaced) | Answered::Numbered(unplaced)) = answered;
             answer = Some(unplaced.with(graph.aftermath()));

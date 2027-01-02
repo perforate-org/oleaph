@@ -1,7 +1,12 @@
-//! A state whose keys may lie in memory over pages: where they go, and copies
-//! that share them.
+//! A state whose keys may lie in memory over pages or files: where they go, and
+//! copies that share them.
 
-use super::{AnyMedium, InMemory, KvStateOn, Layering, Restrata, Stratified};
+use std::path::Path;
+
+use super::{
+    AnyMedium, Entered, Footprint, Gathered, Gathering, Gathers, Housing, InMemory, KvStateOn,
+    Layering, PagedError, Restrata, Returning, Shelf, Shelved, Shelving, Stratified, Stretch,
+};
 
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys ([`AnyMedium::share`]).
@@ -58,5 +63,57 @@ impl<M: Stratified> KvStateOn<M> {
     /// When the medium fails; the keys then read as they did.
     pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error> {
         self.keys.restrata(layering, self.version)
+    }
+
+    /// The keys that memory is to hold next by `layering`, to read without a
+    /// lock on the state; see [`Stratified::returning`].
+    pub fn returning(&mut self, layering: Layering<'_>) -> Option<Returning> {
+        self.keys.returning(layering, self.version)
+    }
+
+    /// Has memory hold what was read of the keys [returning](Self::returning). What the state
+    /// holds and how it reads do not change.
+    pub fn enter(&mut self, stretch: Stretch) -> Entered {
+        self.keys.enter(stretch)
+    }
+}
+
+impl<M: Housing> Housing for KvStateOn<M> {
+    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
+        self.keys.house(dir)
+    }
+
+    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        self.keys.extent(first, last)
+    }
+
+    fn shelving(&mut self) -> Option<Shelving> {
+        self.keys.shelving()
+    }
+
+    fn shelved(&mut self, shelved: &Shelved) {
+        self.keys.shelved(shelved);
+    }
+
+    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
+        self.keys.tidy(kept)
+    }
+}
+
+impl<M: Gathers> Gathers for KvStateOn<M> {
+    fn changed(&self) -> Footprint {
+        self.keys.changed()
+    }
+
+    fn waiting(&self) -> usize {
+        self.keys.waiting()
+    }
+
+    fn gathering(&self) -> Option<Gathering> {
+        self.keys.gathering()
+    }
+
+    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
+        self.keys.install(gathered)
     }
 }

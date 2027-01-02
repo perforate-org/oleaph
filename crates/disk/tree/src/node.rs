@@ -197,6 +197,12 @@ impl Branch {
         )
     }
 
+    /// The key that every key below the child at `index` is below, unless it
+    /// is the last.
+    pub(crate) fn end(&self, index: usize) -> Option<&Payload> {
+        self.cells.get(index).map(|cell| &cell.key)
+    }
+
     /// Splits the child at `index` into `left`, which keeps its page,
     /// below `key`, and `right`.
     pub(crate) fn split_child(&mut self, index: usize, left: Tally, key: Payload, right: Child) {
@@ -341,6 +347,30 @@ pub(crate) enum Fit {
     Stored,
     /// It did not; nothing is written.
     Overfull,
+}
+
+/// The room left on the page of a leaf, before its entries are written.
+#[derive(Debug)]
+pub(crate) struct Room(usize);
+
+impl Room {
+    /// Beside these entries of it.
+    pub(crate) fn beside(entries: [&[Entry]; 2]) -> Self {
+        let taken = entries.into_iter().flatten().map(Entry::encoded_len);
+        let taken = taken.fold(HEADER, usize::saturating_add);
+        Self(PAGE.saturating_sub(taken))
+    }
+
+    /// Takes what `entry` does, if that fits.
+    pub(crate) const fn take(&mut self, entry: &Entry) -> Fit {
+        match self.0.checked_sub(entry.encoded_len()) {
+            Some(left) => {
+                self.0 = left;
+                Fit::Stored
+            }
+            None => Fit::Overfull,
+        }
+    }
 }
 
 /// A node of the tree.

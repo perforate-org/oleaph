@@ -165,7 +165,7 @@ fn made(
     let mut answers = Vec::new();
     let mut claims = Ok(());
     for edit in &edits {
-        let mut edited = now(edit.run(draft))?;
+        let mut edited = now(draft.run(edit))?;
         answers.push(answer(now(edited.answer(&held.catalog))?)?);
         let mut written = edited.into_draft().into_written();
         claims = claims.and_then(|()| claim(held, &mut written));

@@ -82,6 +82,8 @@ struct Outcome {
     record: Option<Record>,
     /// What was asked for, if that is noted.
     asked: Option<Asked>,
+    /// The properties that it has by that, for the triggers that there are to know.
+    written: BTreeSet<PropertyId>,
 }
 
 /// Whether the triggers of tables see what is done to their rows.
@@ -381,6 +383,7 @@ async fn add_nodes<G: Graph>(
         let record = kept.unwrap_or(asked);
         let vertex = facts.add_vertex(carried.clone(), record, beside(&row));
         let vertex = vertex.ok_or(Broken::TooMany)?;
+        facts.witness(Owner::Node(vertex), BTreeMap::new(), &BTreeSet::new());
         if let Some(noted) = to_note {
             facts.note(|| Deed::Node {
                 vertex,
@@ -438,6 +441,7 @@ async fn add_edges<G: Graph>(
         let to_note = facts.noted(|| asked.clone());
         let record = of_edge(label, kept.unwrap_or(asked))?;
         let edge = facts.add_edge(between, record, None);
+        facts.witness(Owner::Edge(edge), BTreeMap::new(), &BTreeSet::new());
         if let Some(noted) = to_note {
             let presets = presets.clone();
             facts.note(|| Deed::Edge {
@@ -576,15 +580,26 @@ impl Doomed {
         }
         left.extend(stay);
         know(known, edges.iter().copied().map(Owner::Edge)).await?;
-        for edge in &edges {
-            known.facts_mut().remove_edge(*edge);
-        }
-        for vertex in &vertices {
-            known.facts_mut().remove_vertex(*vertex);
+        let gone = edges.iter().copied().map(Owner::Edge);
+        for owner in gone.chain(vertices.iter().copied().map(Owner::Node)) {
+            remove(known.facts_mut(), owner, triggers);
         }
         known.facts_mut().note(|| Deed::Delete { vertices, edges });
         Ok(left)
     }
+}
+
+/// Has `owner`, of which all is known, be gone, which `triggers` may hear of.
+fn remove(facts: &mut Facts, owner: Owner, triggers: Triggers) {
+    let before = match triggers {
+        Triggers::Fire => facts.followed(owner),
+        Triggers::Rest => BTreeMap::new(),
+    };
+    match owner {
+        Owner::Node(vertex) => facts.remove_vertex(vertex),
+        Owner::Edge(edge) => facts.remove_edge(edge),
+    }
+    facts.witness(owner, before, &BTreeSet::new());
 }
 
 /// Those of `owners`, which are to go, that `triggers` have stay.
@@ -619,12 +634,14 @@ async fn know<G: Graph>(
 
 impl Outcome {
     fn write(self, facts: &mut Facts) {
+        let before = facts.followed(self.owner);
         if let (Owner::Node(vertex), Some(labels)) = (self.owner, self.labels) {
             facts.relabel(vertex, labels);
         }
         if let Some(record) = self.record {
             facts.rewrite(self.owner, record);
         }
+        facts.witness(self.owner, before, &self.written);
     }
 }
 
@@ -822,6 +839,7 @@ impl Rewriting {
             labels,
             record: kept.transpose()?,
             asked,
+            written,
         }))
     }
 
