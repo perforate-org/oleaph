@@ -263,20 +263,24 @@ impl Laying {
                 self.add(named, oleaph_packed::pack_close(content))?
             }
             Content::Here(content) => return Ok(Held::Short(content)),
-            Content::Laid(Laid { sheaf, long }) => {
-                match self.stay.iter().position(|stays| stays.id == sheaf.id) {
-                    Some(at) => long.within(number(at)?),
-                    None => {
-                        let same = |long: &Long, packed: &[u8]| {
-                            long.open(packed, self.naming).map(|_| packed.to_vec())
-                        };
-                        let packed = sheaf.read(slice::from_ref(long), same)?;
-                        self.add(*long, packed.concat())?
-                    }
-                }
-            }
+            Content::Laid(laid) => self.again(laid)?,
         };
         Ok(Held::Long(long))
+    }
+
+    /// What `laid` is for this field: it goes into the new sheaf unless its own
+    /// stays.
+    fn again(&mut self, laid: &Laid) -> Result<Long, FieldError> {
+        let Laid { sheaf, long } = laid;
+        if let Some(at) = self.stay.iter().position(|stays| stays.id == sheaf.id) {
+            return Ok(long.within(number(at)?));
+        }
+        let same = |named: &Long, packed: &[u8]| {
+            let opened = named.open(packed, self.naming);
+            opened.map(|_| packed.to_vec())
+        };
+        let packed = sheaf.read(slice::from_ref(long), same)?;
+        Ok(self.add(*long, packed.concat())?)
     }
 
     /// Has `packed` go into the new sheaf, and says where it is there.
@@ -316,3 +320,6 @@ impl Laying {
 fn number(at: usize) -> io::Result<u8> {
     u8::try_from(at).map_err(io::Error::other)
 }
+
+#[cfg(test)]
+mod tests;

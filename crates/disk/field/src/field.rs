@@ -238,13 +238,11 @@ impl Field {
         leaves: &[(K, C)],
         naming: Naming,
     ) -> Result<(Self, Vec<Plot>), FieldError> {
-        let each = leaves.iter();
-        let each = each.map(|(key, content)| {
+        let each = leaves.iter().map(|(key, content)| {
             let content = Content::Here(content.as_ref().into());
             (key.as_ref(), content)
         });
-        let leaves: Vec<_> = each.collect();
-        Self::lay((path, id), bounds, &leaves, naming)
+        Self::lay((path, id), bounds, &each.collect::<Vec<_>>(), naming)
     }
 
     /// Writes `leaves` as [`Field::write`] does, some of whose contents may lie
@@ -294,7 +292,7 @@ impl Field {
         let mut index = Vec::new();
         bounds.write(&mut index)?;
         index.push(u8::try_from(sheaves.ids().count()).map_err(io::Error::other)?);
-        index.extend(sheaves.ids().flat_map(|id| id.get().to_le_bytes()));
+        index.extend(sheaves.ids().flat_map(|laid| laid.get().to_le_bytes()));
         let count = u32::try_from(plots.len()).map_err(io::Error::other)?;
         index.extend_from_slice(&count.to_le_bytes());
         entries

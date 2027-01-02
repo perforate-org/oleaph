@@ -57,7 +57,7 @@ impl Uses {
 
     /// Notes that `field` is gone.
     fn remove(&mut self, field: FieldId) {
-        let _was = self.unknown.remove(&field);
+        let _unknown = self.unknown.remove(&field);
         for sheaf in self.sheaves.remove(&field).unwrap_or_default() {
             if let Some(users) = self.users.get_mut(&sheaf) {
                 let _was = users.remove(&field);
@@ -65,10 +65,24 @@ impl Uses {
         }
     }
 
-    /// Takes out the sheaves that no field has contents in any more.
+    /// Those of `sheaves` that no field has contents in: none as long as there is
+    /// one it does not know of.
+    fn stray(&self, mut sheaves: Vec<FieldId>) -> Vec<FieldId> {
+        let knows = self.unknown.is_empty();
+        sheaves.retain(|id| knows && !self.users.contains_key(id));
+        sheaves
+    }
+
+    /// Takes out the sheaves that no field has contents in any more, unless there
+    /// is one it does not know of.
     fn free(&mut self) -> Vec<FieldId> {
-        let free = self.users.extract_if(.., |_, users| users.is_empty());
-        free.map(|(sheaf, _)| sheaf).collect()
+        if !self.unknown.is_empty() {
+            return Vec::new();
+        }
+        let unused = self.users.iter().filter(|(_, users)| users.is_empty());
+        let free = unused.map(|(sheaf, _)| *sheaf).collect();
+        self.users.retain(|_, users| !users.is_empty());
+        free
     }
 }
 
@@ -164,12 +178,7 @@ impl Nursery {
         let listed_fields = listed(&self.dir, SUFFIX)?.into_iter();
         let gone: Vec<FieldId> = listed_fields.filter(|id| !kept.contains(id)).collect();
         self.remove(&gone)?;
-        let uses = self.uses.lock();
-        if !uses.unknown.is_empty() {
-            return Ok(());
-        }
-        let sheaves = listed(&self.dir, SHEAF)?.into_iter();
-        let stray = sheaves.filter(|id| !uses.users.contains_key(id));
+        let stray = self.uses.lock().stray(listed(&self.dir, SHEAF)?);
         self.discard(stray)
     }
 
@@ -179,7 +188,9 @@ impl Nursery {
         gone.iter()
             .try_for_each(|&id| disk::remove_apart(&self.path(id)))?;
         let mut uses = self.uses.lock();
-        gone.iter().for_each(|id| uses.remove(*id));
+        for id in gone {
+            uses.remove(*id);
+        }
         for id in uses.unknown.clone() {
             // What one has that does not read nobody knows: no sheaf goes as
             // long as it is there.
@@ -187,15 +198,15 @@ impl Nursery {
                 uses.add(id, sheaves);
             }
         }
-        if uses.unknown.is_empty() {
-            self.discard(uses.free().into_iter())
-        } else {
-            Ok(())
-        }
+        let free = uses.free();
+        drop(uses);
+        self.discard(free)
     }
 
     /// Takes the files of `sheaves` out of the directory.
-    fn discard(&self, mut sheaves: impl Iterator<Item = FieldId>) -> io::Result<()> {
-        sheaves.try_for_each(|id| disk::remove_apart(&Sheaf::path(&self.dir, id)))
+    fn discard(&self, sheaves: Vec<FieldId>) -> io::Result<()> {
+        sheaves
+            .into_iter()
+            .try_for_each(|id| disk::remove_apart(&Sheaf::path(&self.dir, id)))
     }
 }
