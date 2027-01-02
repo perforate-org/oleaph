@@ -96,9 +96,14 @@ async fn asked(mail: &Mail<Noon>, seed: u8) -> io::Result<Reply> {
     mail.reach(NodeId::new(1), &peer(seed), &Request::Map).await
 }
 
+/// What `future` comes to: fails once it waits for what never comes, as its clock
+/// only goes on while nothing else does.
 fn run<T>(future: impl Future<Output = T>) -> T {
-    let runtime = tokio::runtime::Builder::new_current_thread().build();
-    runtime.unwrap().block_on(future)
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_time().start_paused(true).build().unwrap();
+    let patience = Duration::from_secs(60);
+    let ended = runtime.block_on(async { tokio::time::timeout(patience, future).await });
+    ended.expect("nothing is left to wait for")
 }
 
 #[test]
