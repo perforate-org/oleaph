@@ -257,6 +257,7 @@ impl Town {
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
+            | Call::Hold(_)
             | Call::Digests(_)
             | Call::Accept { .. }
             | Call::Witness { .. }) => Reply::Failed(format!("not asked here: {other:?}")),

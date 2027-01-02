@@ -4,6 +4,7 @@
 //! meanwhile: another server may have taken a payment that the app is yet to
 //! write down.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,25 +13,27 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use oleaph_client::{Fetches, Later};
-use oleaph_http::{Allowed, Sender};
 use oleaph_storage::{Destinations, Fetched, Request};
 use tokio::runtime::Handle;
 
-/// What sends the requests of the calls that a node makes.
+use super::outcall::{Allowed, Sender};
+
+/// What sends the requests of the calls of apps that a process makes.
 #[derive(Debug)]
-pub(crate) struct Outside {
+pub struct Outside {
     sender: Sender,
 }
 
 impl Outside {
     /// Requests are sent with `sender`.
-    pub(crate) const fn new(sender: Sender) -> Self {
+    #[must_use]
+    pub const fn new(sender: Sender) -> Self {
         Self { sender }
     }
 
     /// What `call`, given what sends its requests, comes to. Once that sent one
     /// that does more than read, the call goes on even if this is dropped.
-    pub(crate) fn calling<F>(&self, call: impl FnOnce(Sending) -> F) -> Calling<F>
+    pub fn calling<F>(&self, call: impl FnOnce(Sending) -> F) -> Calling<F>
     where
         F: Future<Output: Send> + Send + 'static,
     {
@@ -46,7 +49,7 @@ impl Outside {
 
 /// What sends the requests of one call.
 #[derive(Debug)]
-pub(crate) struct Sending {
+pub struct Sending {
     sender: Sender,
     /// Whether one was sent that does more than read.
     sent: Arc<AtomicBool>,
@@ -72,8 +75,19 @@ impl Fetches for Sending {
     }
 }
 
+impl<F> fmt::Debug for Calling<F>
+where
+    F: Future<Output: Send> + Send + 'static,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Calling")
+            .field("sent", &self.sent)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A call that is being made.
-pub(crate) struct Calling<F>
+pub struct Calling<F>
 where
     F: Future<Output: Send> + Send + 'static,
 {
@@ -120,12 +134,11 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_client::Fetches as _;
-    use oleaph_http::Sender;
     use oleaph_storage::{Destinations, Method, Request};
     use tokio::sync::mpsc;
     use tokio::time::timeout;
 
-    use super::Outside;
+    use super::{Outside, Sender};
 
     /// Whether a call that sent a request by `method` is seen through when it is
     /// dropped as it goes on.
@@ -143,6 +156,7 @@ mod tests {
             tokio::task::yield_now().await;
             finish.send(()).await.unwrap();
         });
+        assert_eq!(format!("{call:?}"), "Calling { sent: false, .. }");
         let mut call = Box::pin(call);
         tokio::select! {
             biased;

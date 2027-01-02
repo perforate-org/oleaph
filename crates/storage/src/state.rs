@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::ops::{Bound, RangeInclusive};
-use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::Digest;
@@ -22,7 +21,7 @@ use crate::command::kept::Procedures;
 use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
 use crate::command::script::graphing::Graphless;
-use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
+use crate::command::two_phase::{Collect, Decide, Decided, Decision, Part, Prepare, Way, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::lifetime::{Expired, Lifetime, Stored};
@@ -145,46 +144,6 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
 }
 
 impl<M: Eq> Eq for KvStateOn<M> {}
-
-impl<M: Housing> Housing for KvStateOn<M> {
-    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
-        self.keys.house(dir)
-    }
-
-    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        self.keys.extent(first, last)
-    }
-
-    fn shelving(&mut self) -> Option<Shelving> {
-        self.keys.shelving()
-    }
-
-    fn shelved(&mut self, shelved: &Shelved) {
-        self.keys.shelved(shelved);
-    }
-
-    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
-        self.keys.tidy(kept)
-    }
-}
-
-impl<M: Gathers> Gathers for KvStateOn<M> {
-    fn changed(&self) -> Footprint {
-        self.keys.changed()
-    }
-
-    fn waiting(&self) -> usize {
-        self.keys.waiting()
-    }
-
-    fn gathering(&self) -> Option<Gathering> {
-        self.keys.gathering()
-    }
-
-    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
-        self.keys.install(gathered)
-    }
-}
 
 impl KvStateOn<Fielded> {
     /// The leaves of its keys, as [`Fielded::digests`] gives them.
@@ -1215,6 +1174,17 @@ impl<M: Keys> KvStateOn<M> {
         Ok(self
             .check(self.version, transaction)?
             .map(|()| transaction.read_at()))
+    }
+
+    /// Whether what `part` read still is as it read it, and no transaction
+    /// prepared here is to change what it touches, or why not. What it does in
+    /// the graph is not looked at.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn stands(&self, part: &Part) -> Result<Result<(), Abort>, M::Error> {
+        self.check(self.version, part.transaction())
     }
 
     /// Whether `transaction` may commit at `version`, at the clock's

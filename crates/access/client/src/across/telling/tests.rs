@@ -237,7 +237,9 @@ fn a_transaction_is_answered_after_them_when_too_many_are_untold() {
     owed.push(owe().unwrap());
     let call = crate::fixture::call("get", &["b"]);
     let ended = async {
-        let mut txn = Coordinator::new(&late).begin_for(SPACE, &call).await;
+        let mut txn = Coordinator::new(&late)
+            .begin_for((SPACE, &call), None)
+            .await;
         txn.put(b"a", "new").await.unwrap();
         txn.put(b"z", "new").await.unwrap();
         txn.commit().await
