@@ -211,9 +211,10 @@ fn busy(chore: Chore) -> (Cluster, Handle, Record) {
 
 /// Whether `came` holds within a while, asked while `machine` applies nothing.
 fn comes(machine: &Record, came: impl Fn() -> bool) -> bool {
+    let now_and_then = HEARSAY.checked_div(10).unwrap_or_default();
     (0..ATTEMPTS).any(|_| {
         came() || {
-            let _applied = machine.applied_within(HEARSAY / 10, |_| came());
+            let _applied = machine.applied_within(now_and_then, |_| came());
             came()
         }
     })

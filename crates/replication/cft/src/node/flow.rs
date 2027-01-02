@@ -224,10 +224,10 @@ mod tests {
     /// What n1 allows at `now`, which leads n2 and n3 and has logged `grew` bytes
     /// past its image.
     fn leads(flow: &mut Flow, grew: u64, now: u64) -> Option<u64> {
-        let all: BTreeSet<NodeId> = (1..=3).map(NodeId::new).collect();
-        let others: BTreeSet<NodeId> = all.iter().skip(1).copied().collect();
-        let members = Members::new(all.clone(), BTreeSet::new());
-        let me = *all.first().unwrap();
+        let me = NodeId::new(1);
+        let others: BTreeSet<NodeId> = [2, 3].map(NodeId::new).into();
+        let all = others.iter().copied().chain([me]).collect();
+        let members = Members::new(all, BTreeSet::new());
         flow.leads((me, grew), (&members, &others), Time::from_millis(now));
         flow.allowed().rate().map(NonZeroU64::get)
     }

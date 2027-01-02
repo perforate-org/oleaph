@@ -756,6 +756,10 @@ fn a_file_is_known_by_its_place_from_when_it_is_written() {
     checkpoint(&mut pages);
     let overlay = dir.path().join("1.overlay");
     assert_eq!(damaged_in(&pages, &overlay), Some(overlay));
+}
+
+#[test]
+fn a_merged_file_is_known_by_its_place_from_when_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let pages = merged_alone(dir.path());
     let mut files = dir.path().read_dir().unwrap();
@@ -801,9 +805,9 @@ fn merges_under_way_are_of_files_of_their_own() {
     let mut pages = Pages::open(dir.path()).unwrap();
     let merges = [(); 2].map(|()| due(&mut pages).unwrap());
     assert!(pages.merging().is_none(), "all there are have one");
-    for merging in merges {
-        let merged = merging.write().unwrap();
-        let listing = pages.installing(Install::Merge(merged)).unwrap();
+    for merge in merges {
+        let install = Install::Merge(merge.write().unwrap());
+        let listing = pages.installing(install).unwrap();
         pages.adopt(listing).unwrap();
     }
     assert_eq!(pages.read(PageId::new(3)).unwrap()[0], 4);
