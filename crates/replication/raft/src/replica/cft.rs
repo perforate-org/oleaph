@@ -55,6 +55,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
+use self::admission::Admitting;
 use self::machine::{Footing, Picture, ShardMachine};
 pub(crate) use self::opening::Loaded;
 use self::order::Order;
@@ -62,6 +63,7 @@ use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
 use self::waiters::{Touched, Waiters};
 
+mod admission;
 pub(crate) mod machine;
 mod opening;
 pub(crate) mod order;
@@ -128,6 +130,8 @@ pub struct Replica<C: Config> {
     counting: RuntimeInstant<C>,
     /// What it answered past its shard's clock, as the leader.
     answered: Answered,
+    /// The commands it takes while disks are behind, as the leader.
+    admitting: Admitting,
     /// The callers that wait for keys to be written, as the leader.
     waiters: Waiters,
     /// What it applied lately, when its settings ask for it.
@@ -230,6 +234,7 @@ impl<C: Config> Replica<C> {
             load: Load::default(),
             counting: <RuntimeInstant<C> as openraft_rt::Instant>::now(),
             answered: Answered::nothing(),
+            admitting: Admitting::default(),
             waiters: Waiters::default(),
             trail,
             left,
@@ -313,7 +318,9 @@ impl<C: Config> Replica<C> {
         let effect = Effect::of(&command);
         let touched = Touched::of(command.reach());
         let started = Instant::now();
-        let ticket = self.stamped(command, seen, |order| match effect {
+        let seen = seen.max(command.follows());
+        let proposal = self.admitted(Proposal::new(command, C::now())?).await;
+        let ticket = self.stamped(proposal, seen, |order| match effect {
             Effect::Writes => self.handle.propose(order),
             Effect::Reshapes => self.handle.fence(order),
             Effect::Binds => self.handle.firm(order),
@@ -354,7 +361,10 @@ impl<C: Config> Replica<C> {
     async fn append(&self, command: Command, checked: Index) -> Result<u64> {
         let touched = Touched::of(command.reach());
         let started = Instant::now();
-        let ticket = self.stamped(command, None, |order| self.handle.append(order, checked))?;
+        let seen = command.follows();
+        let proposal = self.admitted(Proposal::new(command, C::now())?).await;
+        let append = |order| self.handle.append(order, checked);
+        let ticket = self.stamped(proposal, seen, append)?;
         let index = match ticket.await {
             Some(Outcome::Appended(at)) => at.index(),
             Some(Outcome::Applied(index, applied)) => {
@@ -369,20 +379,29 @@ impl<C: Config> Replica<C> {
         Ok(index.get())
     }
 
-    /// Has `propose` propose `command`, encoded, stamped now, or to follow
-    /// `seen` or what led to it if it tells, and past every answer this
-    /// replica gave as the leader ([`Answered`]). What it proposed it syncs.
+    /// Has `propose` propose `proposal`, encoded, stamped now, or to follow
+    /// `seen`, and past every answer this replica gave as the leader
+    /// ([`Answered`]). What it proposed it syncs.
     fn stamped<T>(
         &self,
-        command: Command,
+        proposal: Proposal,
         seen: Option<Deadline>,
         propose: impl FnOnce(Vec<u8>) -> T,
     ) -> Result<T> {
-        let seen = seen.max(command.follows());
-        let proposal = self.counted(Proposal::new(command, C::now())?);
         self.at_a_stamp(seen, |moment| {
             Ok(propose(Order::Command(proposal.at(moment)).encode()?))
         })
+    }
+
+    /// `proposal`, counted as a write in its load, once the replica takes as
+    /// many bytes: its disk may be behind, or a quorum's. What others wait for
+    /// does not wait.
+    async fn admitted(&self, proposal: Proposal) -> Proposal {
+        let (now, allowed) = (self.counting.elapsed(), self.handle.allowed());
+        if let Some(wait) = self.admitting.wait(now, &proposal, allowed) {
+            C::Runtime::sleep(wait).await;
+        }
+        self.counted(proposal)
     }
 
     /// Has `propose` propose something stamped with the moment it is given,
@@ -1389,7 +1408,8 @@ impl<C: Config> FastPath for Replica<C> {
         let proposal = if batch.is_empty() {
             Proposal::nothing(C::now())?
         } else {
-            self.counted(Proposal::new(Command::Kv(batch), C::now())?)
+            self.admitted(Proposal::new(Command::Kv(batch), C::now())?)
+                .await
         };
         let fast = |moment| {
             let fast = ordered(id, keys.clone(), proposal.clone().at(moment))?;

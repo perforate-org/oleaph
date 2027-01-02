@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use oleaph_wal::disk;
 
+use super::claims::Run;
 use super::{CURRENT, Files, Frozen, TEMPORARY};
 use crate::PagesError;
 
@@ -23,14 +24,54 @@ pub(super) fn remove(dir: &Path) -> io::Result<()> {
 }
 
 /// What a list of files is made for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum Cause {
     /// It names the checkpoint last frozen.
     Checkpointed,
     /// It lets go of the one before a staged one.
     Settled,
-    /// It names a file in the place of those, which are to be removed.
-    Merged(Vec<String>),
+    /// It names a file in the place of others.
+    Merged(Merger),
+}
+
+/// What a merge changes of the files: no other is of those it takes the place
+/// of until the list is told back.
+#[derive(Debug)]
+pub(super) struct Merger {
+    overlays: Arc<Run>,
+    /// The name of the base it is in the place of, if it is.
+    base: Option<String>,
+    /// The file, and where it goes.
+    place: Option<(disk::Draft, PathBuf)>,
+}
+
+impl Merger {
+    /// The file `place` says goes in the place of `overlays`, and of `base`.
+    pub(super) const fn new(
+        overlays: Arc<Run>,
+        base: Option<String>,
+        place: (disk::Draft, PathBuf),
+    ) -> Self {
+        Self {
+            overlays,
+            base,
+            place: Some(place),
+        }
+    }
+
+    /// Puts the file in its place, durably, before a list names it.
+    fn place(&mut self, dir: &Path) -> io::Result<()> {
+        let Some((draft, path)) = self.place.take() else {
+            return Ok(());
+        };
+        drop(draft.place(&path)?);
+        disk::sync_dir(dir)
+    }
+
+    /// The files to remove.
+    fn replaced(&self) -> Vec<String> {
+        self.overlays.names().chain(self.base.clone()).collect()
+    }
 }
 
 /// Which list of files a space was told of last, told apart from those of
@@ -90,7 +131,10 @@ impl Listing {
     /// When it cannot be written: whether a crash finds it is not known
     /// then, until the space is [thawed](crate::Pages::thaw) and its next
     /// checkpoint written.
-    pub fn write(self) -> Result<Listed, PagesError> {
+    pub fn write(mut self) -> Result<Listed, PagesError> {
+        if let Cause::Merged(merger) = &mut self.cause {
+            merger.place(&self.dir)?;
+        }
         replace(&self.dir, &self.bytes)?;
         Ok(Listed(self))
     }
@@ -129,7 +173,7 @@ impl Listed {
         let (names, frozen) = match listing.cause {
             Cause::Checkpointed => (Vec::new(), cleared()),
             Cause::Settled => (Vec::new(), Frozen::default()),
-            Cause::Merged(names) => (names, Frozen::default()),
+            Cause::Merged(merger) => (merger.replaced(), Frozen::default()),
         };
         let replaced = Replaced {
             dir: listing.dir,

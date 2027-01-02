@@ -63,6 +63,11 @@ struct Blocks {
 }
 
 impl Blocks {
+    /// The same, put in its place at `path` since it was opened.
+    fn placed(self, path: PathBuf) -> Self {
+        Self { path, ..self }
+    }
+
     /// Opens the file at `path`, and reads what its tail, of `format`, holds
     /// with `read`, which is told where the tail starts.
     fn open<T>(
@@ -143,6 +148,12 @@ pub(crate) struct Base {
 }
 
 impl Base {
+    /// The same, put in its place at `path` since it was opened.
+    pub(crate) fn placed(self, path: PathBuf) -> Self {
+        let blocks = self.blocks.placed(path);
+        Self { blocks, ..self }
+    }
+
     /// Opens the base at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
         let read = |start: u64, mut reader: Reader<'_>| {
@@ -245,6 +256,12 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
+    /// The same, put in its place at `path` since it was opened.
+    pub(crate) fn placed(self, path: PathBuf) -> Self {
+        let blocks = self.blocks.placed(path);
+        Self { blocks, ..self }
+    }
+
     /// Opens the overlay at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
         let (blocks, (pages, table)) = Blocks::open(path, OVERLAY, |_, reader| listed(reader))?;

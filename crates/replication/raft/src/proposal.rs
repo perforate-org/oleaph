@@ -124,6 +124,18 @@ impl Proposal {
         }
     }
 
+    /// Whether others wait for it: it ends a transaction across shards, whose
+    /// keys are locked until then, or goes before something else.
+    pub(crate) const fn releases(&self) -> bool {
+        match &self.body {
+            Body::Command(_, encoded) => matches!(
+                encoded.command(),
+                Command::Decide(_) | Command::Collect(_) | Command::Tick
+            ),
+            Body::Split(..) => true,
+        }
+    }
+
     /// The random bytes that it carries for what it draws: none, if it draws
     /// nothing.
     const fn drawn(&self) -> &[u8] {

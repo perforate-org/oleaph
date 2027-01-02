@@ -7,8 +7,9 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_wal::disk;
+use oleaph_wal::disk::{self, GoesOn};
 
+use super::claims::Run;
 use super::{Checkpoint, Delta, Files, Numbered, TEMPORARY, base_name, listing, overlay_name};
 use crate::layer::{Base, Overlay};
 use crate::page::Bytes;
@@ -128,15 +129,15 @@ impl Written {
     }
 }
 
-/// Overlays to merge, with each other or with the base.
+/// Overlays to merge, with each other or with the base. While it is there, no
+/// other merge is of them.
 #[derive(Debug)]
 #[must_use = "a merge does nothing until it is written and installed"]
 pub struct Merging {
     dir: PathBuf,
     number: u64,
     into: Into,
-    /// Oldest first.
-    overlays: Vec<Arc<Numbered<Overlay>>>,
+    overlays: Arc<Run>,
 }
 
 /// What a merge writes.
@@ -149,13 +150,9 @@ pub(super) enum Into {
 }
 
 impl Merging {
-    /// `overlays`, oldest first, to be merged `into` the file of that number in
-    /// the directory.
-    pub(super) fn new(
-        (dir, number): (PathBuf, u64),
-        into: Into,
-        overlays: Vec<Arc<Numbered<Overlay>>>,
-    ) -> Self {
+    /// `overlays` to be merged `into` the file of that number in the
+    /// directory.
+    pub(super) fn new((dir, number): (PathBuf, u64), into: Into, overlays: Arc<Run>) -> Self {
         Self {
             dir,
             number,
@@ -164,46 +161,64 @@ impl Merging {
         }
     }
 
-    /// Writes the new file, durably: on any thread, while the space goes
-    /// on.
+    /// Writes the new file: on any thread, while the space goes on.
     ///
     /// # Errors
     ///
     /// When a file cannot be read or written.
     pub fn write(self) -> Result<Merged, PagesError> {
-        let folded = self.overlays.iter().map(|overlay| overlay.number).collect();
-        let made = match &self.into {
+        self.write_while(&|| Ok(()))
+    }
+
+    /// As [`Merging::write`], but only while it `goes_on`: to write a large
+    /// base takes long.
+    ///
+    /// # Errors
+    ///
+    /// As [`Merging::write`], and that of `goes_on`.
+    pub fn write_while(self, goes_on: GoesOn<'_>) -> Result<Merged, PagesError> {
+        let overlays: Vec<&Overlay> = self.overlays.files().collect();
+        let (made, place) = match &self.into {
             Into::Base(base) => {
-                let path = self.dir.join(base_name(self.number));
-                let base_end = base.as_ref().map_or(0, |base| base.file.count());
-                let count = self
-                    .overlays
-                    .iter()
-                    .map(|overlay| overlay.file.end())
-                    .fold(base_end, u64::max);
-                let layers: Vec<&Overlay> =
-                    self.overlays.iter().map(|overlay| &overlay.file).collect();
                 let held = base.as_ref().map(|base| &base.file);
-                write_file(&self.dir, &path, |file| {
-                    Base::fold(file, count, held, &layers)
-                })?;
-                Made::Base(Arc::new(Numbered {
-                    number: self.number,
-                    file: Base::open(&path)?,
-                }))
+                let ends = overlays.iter().map(|overlay| overlay.end());
+                let count = ends.fold(held.map_or(0, Base::count), u64::max);
+                let path = self.dir.join(base_name(self.number));
+                let draft = self.draft(goes_on, |file| Base::fold(file, count, held, &overlays))?;
+                let file = Base::open(draft.path())?.placed(path.clone());
+                let number = self.number;
+                (
+                    Made::Base(Arc::new(Numbered { number, file })),
+                    (draft, path),
+                )
             }
             Into::Overlay => {
                 let path = self.dir.join(overlay_name(self.number));
-                let squashed: Vec<&Overlay> =
-                    self.overlays.iter().map(|overlay| &overlay.file).collect();
-                write_file(&self.dir, &path, |file| Overlay::squash(file, &squashed))?;
-                Made::Overlay(Arc::new(Numbered {
-                    number: self.number,
-                    file: Overlay::open(&path)?,
-                }))
+                let draft = self.draft(goes_on, |file| Overlay::squash(file, &overlays))?;
+                let file = Overlay::open(draft.path())?.placed(path.clone());
+                let number = self.number;
+                let made = Made::Overlay(Arc::new(Numbered { number, file }));
+                (made, (draft, path))
             }
         };
-        Ok(Merged { made, folded })
+        Ok(Merged {
+            made,
+            place,
+            overlays: self.overlays,
+        })
+    }
+
+    /// The new file as `fill` writes it, which goes in its place once it is
+    /// installed: the directory may be another space's by then.
+    fn draft(
+        &self,
+        goes_on: GoesOn<'_>,
+        fill: impl FnOnce(&mut disk::Sheet<'_>) -> Result<(), PagesError>,
+    ) -> Result<disk::Draft, PagesError> {
+        let whole = disk::Draft::write_while(goes_on, (&self.dir, TEMPORARY), |file| {
+            fill(file).map_err(carried)
+        });
+        whole.map_err(brought)
     }
 }
 
@@ -212,14 +227,16 @@ impl Merging {
 #[must_use = "a merge counts only once it is installed"]
 pub struct Merged {
     made: Made,
-    /// The overlays it merged, oldest first.
-    folded: Vec<u64>,
+    /// The file, and where it goes.
+    place: (disk::Draft, PathBuf),
+    /// Those it merged.
+    overlays: Arc<Run>,
 }
 
 impl Merged {
-    /// The file it made, and the numbers of those it merged, oldest first.
-    pub(super) fn into_parts(self) -> (Made, Vec<u64>) {
-        (self.made, self.folded)
+    /// The file it made, where that goes, and the overlays it merged.
+    pub(super) fn into_parts(self) -> (Made, (disk::Draft, PathBuf), Arc<Run>) {
+        (self.made, self.place, self.overlays)
     }
 }
 
@@ -238,21 +255,25 @@ fn write_file(
     path: &Path,
     fill: impl FnOnce(&mut disk::Sheet<'_>) -> Result<(), PagesError>,
 ) -> Result<(), PagesError> {
-    disk::replace(dir, path, TEMPORARY, |file| {
-        fill(file).map_err(|error| match error {
-            PagesError::Io(error) => error,
-            // Carried through the file system's error, and back.
-            other @ (PagesError::Current(_)
-            | PagesError::Tail { .. }
-            | PagesError::Damaged { .. }
-            | PagesError::Stale
-            | PagesError::Unmatched { .. }
-            | PagesError::Taken) => io::Error::other(other),
-        })
-    })
-    .map_err(|error| {
-        error
-            .downcast::<PagesError>()
-            .unwrap_or_else(PagesError::Io)
-    })
+    disk::replace(dir, path, TEMPORARY, |file| fill(file).map_err(carried)).map_err(brought)
+}
+
+/// `error` as the file system's, to be [brought](brought) back.
+fn carried(error: PagesError) -> io::Error {
+    match error {
+        PagesError::Io(error) => error,
+        other @ (PagesError::Current(_)
+        | PagesError::Tail { .. }
+        | PagesError::Damaged { .. }
+        | PagesError::Stale
+        | PagesError::Unmatched { .. }
+        | PagesError::Taken) => io::Error::other(other),
+    }
+}
+
+/// The error that the file system's carried, or that one.
+fn brought(error: io::Error) -> PagesError {
+    error
+        .downcast::<PagesError>()
+        .unwrap_or_else(PagesError::Io)
 }

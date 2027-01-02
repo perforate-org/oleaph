@@ -30,6 +30,18 @@ pub enum Unheld {
     Graph(#[from] StoredError),
 }
 
+impl Unheld {
+    /// Whether what was written is not of the state's files any more, as
+    /// another state took its place.
+    #[must_use]
+    pub const fn is_stale(&self) -> bool {
+        matches!(
+            self,
+            Self::Pages(PagesError::Stale) | Self::Graph(StoredError::Pages(PagesError::Stale))
+        )
+    }
+}
+
 /// A state that is being taken: see
 /// [`ShardStateOn::begin_cut`](super::ShardStateOn::begin_cut).
 #[derive(Debug)]
@@ -99,5 +111,23 @@ impl BesideKeys {
     /// The head chunk, and the graph.
     pub(super) fn into_state(self) -> (Vec<u8>, Partitions) {
         (self.head, self.graph)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use oleaph_graph::StoredError;
+    use oleaph_storage::PagesError;
+
+    use super::Unheld;
+
+    #[test]
+    fn what_was_written_is_stale_of_keys_or_of_a_graph() {
+        assert!(Unheld::from(PagesError::Stale).is_stale());
+        assert!(Unheld::from(StoredError::Pages(PagesError::Stale)).is_stale());
+        assert!(!Unheld::from(PagesError::Taken).is_stale());
+        assert!(!Unheld::from(io::Error::other("it is full")).is_stale());
     }
 }

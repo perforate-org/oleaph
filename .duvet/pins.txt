@@ -810,6 +810,7 @@ ebc8f8c3679d08d2 crates/replication/cft/src/core/tests/fast.rs random_runs_with_
 98726067a835f8af crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
+777d602eae4bab75 crates/replication/cft/src/node/tests/keeping.rs a_leader_slows_down_while_a_quorum_is_behind
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
 332ab9b87fd52826 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_as_far_as_places_hold_it
 1a3fa98fc5344721 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_from_its_places_alone

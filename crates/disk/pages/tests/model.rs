@@ -734,3 +734,86 @@ fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
     assert!(reopened.read(PageId::new(1)).is_err());
     assert!(spoilt());
 }
+
+/// A file in `dir` whose name ends with `extension`.
+fn one_of(dir: &Path, extension: &str) -> Option<PathBuf> {
+    let mut files = dir.read_dir().unwrap();
+    files.find_map(|file| {
+        let path = file.unwrap().path();
+        (path.extension() == Some(extension.as_ref())).then_some(path)
+    })
+}
+
+/// Which file `pages` say that `page`, the first of those in `file`, is damaged
+/// in, once the first byte of that is.
+fn damaged_in(pages: &Pages, page: u64, file: &Path) -> Option<PathBuf> {
+    let mut bytes = std::fs::read(file).unwrap();
+    *bytes.first_mut().unwrap() ^= 1;
+    std::fs::write(file, bytes).unwrap();
+    match pages.read(PageId::new(page)) {
+        Err(PagesError::Damaged { path, .. }) => Some(path),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_file_is_known_by_its_place_from_when_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    pages.write(PageId::new(2)).unwrap()[5] = 9;
+    checkpoint(&mut pages);
+    let overlay = dir.path().join("1.overlay");
+    assert_eq!(damaged_in(&pages, 2, &overlay), Some(overlay));
+}
+
+#[test]
+fn a_merged_file_is_known_by_its_place_from_when_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = merged_alone(dir.path());
+    let base = one_of(dir.path(), "base");
+    assert_eq!(damaged_in(&pages, 2, base.as_ref().unwrap()), base);
+}
+
+#[test]
+fn a_space_tells_how_far_its_merges_are_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let mut strains = (0..36).map(|_| {
+        pages.write(PageId::new(1)).unwrap()[0] = 1;
+        checkpoint(&mut pages);
+        pages.strain()
+    });
+    assert!(strains.by_ref().take(24).all(|strain| strain == 0));
+    assert_eq!(strains.last(), Some(500), "half as many again");
+    while let Some(merging) = pages.merging() {
+        let merged = merging.write().unwrap();
+        pages
+            .adopt(pages.installing(Install::Merge(merged)).unwrap())
+            .unwrap();
+    }
+    assert_eq!(pages.strain(), 0);
+}
+
+/// A merge of `pages` that is due once they were checkpointed some more times.
+fn due(pages: &mut Pages) -> Option<oleaph_pages::Merging> {
+    (0..9).find_map(|_| {
+        pages.write(PageId::new(3)).unwrap()[0] = 4;
+        checkpoint(pages);
+        pages.merging()
+    })
+}
+
+#[test]
+fn merges_under_way_are_of_files_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let merges = [(); 2].map(|()| due(&mut pages).unwrap());
+    assert!(pages.merging().is_none(), "all there are have one");
+    for merge in merges {
+        let install = Install::Merge(merge.write().unwrap());
+        let listing = pages.installing(install).unwrap();
+        pages.adopt(listing).unwrap();
+    }
+    let overlay = one_of(dir.path(), "overlay");
+    assert_eq!(damaged_in(&pages, 3, overlay.as_ref().unwrap()), overlay);
+}
