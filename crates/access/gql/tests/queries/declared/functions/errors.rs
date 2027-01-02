@@ -27,7 +27,7 @@ fn there(bodies: &[&str]) -> Asked {
 //# to do instead.
 #[test]
 fn the_first_that_names_an_error_says_what_to_do() {
-    let mut asked = there(&[
+    let asked = there(&[
         "BEGIN RETURN 12 / a; EXCEPTION WHEN division_by_zero THEN RETURN 'none'; END",
         "BEGIN RETURN below(a * 10) / (a - 1); EXCEPTION WHEN SQLSTATE 'AB123' THEN RETURN 'own'; \
          WHEN data_exception THEN RETURN 'data'; WHEN others THEN RETURN 'other'; END",
@@ -86,7 +86,7 @@ fn variables_keep_what_they_had() {
 //# `SQLERRM` and `GET STACKED DIAGNOSTICS`, and `RAISE` alone raises it again:
 #[test]
 fn an_error_says_what_it_is() {
-    let mut asked = there(&[
+    let asked = there(&[
         "DECLARE m TEXT; d TEXT; h TEXT; s TEXT; BEGIN RETURN below(a); EXCEPTION WHEN others THEN \
          GET STACKED DIAGNOSTICS m = MESSAGE_TEXT, d = PG_EXCEPTION_DETAIL, \
          h = PG_EXCEPTION_HINT, s = RETURNED_SQLSTATE; RETURN concat_ws(',', s, m, d, h); END",
