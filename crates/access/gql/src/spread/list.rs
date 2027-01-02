@@ -100,7 +100,7 @@ mod tests {
 
     use super::returned;
     use crate::plan::expr::Expr;
-    use crate::plan::{Fixpoint, Leading, Repeats, Slot, Step};
+    use crate::plan::{Fixpoint, Grown, Leading, Repeats, Slot, Step};
 
     #[test]
     fn what_takes_the_next_rows_is_followed_by_what_becomes_of_them() {
@@ -127,7 +127,7 @@ mod tests {
             step: Vec::new(),
             columns: vec![("n".to_owned(), [found, column])],
             newest: column.next(),
-            repeats: Repeats::Kept,
+            kept: Grown::Every,
         };
         let mut steps = [Step::Fixpoint(Box::new(fixpoint))];
         let mut after = |nth| returned(&[(0, nth)], &mut steps, BTreeSet::new());
