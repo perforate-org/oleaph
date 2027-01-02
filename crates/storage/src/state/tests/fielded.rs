@@ -347,11 +347,28 @@ proptest! {
     }
 }
 
+/// The files of fields in `dir`: those of the long contents they have may
+/// stay longer.
+fn fields_in(dir: &Path) -> BTreeSet<std::ffi::OsString> {
+    let files = std::fs::read_dir(dir).unwrap();
+    let names = files.map(|file| file.unwrap().file_name());
+    names
+        .filter(|name| Path::new(name).extension().is_some_and(|is| is == "field"))
+        .collect()
+}
+
 /// Bytes that no key near another shares, so that a few MiB of them are a
 /// few MiB.
 fn put(keys: std::ops::Range<u32>, byte: u8) -> Command {
+    put_of(keys, byte, 996)
+}
+
+/// The same, each of `len` bytes beside its key.
+fn put_of(keys: std::ops::Range<u32>, byte: u8, len: usize) -> Command {
     let writes = keys.fold(WriteBatch::new(), |writes, key| {
-        writes.put(key.to_be_bytes(), [byte; 1_000])
+        // As the values of keys do, they differ.
+        let value = [&key.to_be_bytes()[..], &vec![byte; len]].concat();
+        writes.put(key.to_be_bytes(), value)
     });
     Command::Kv(writes)
 }
@@ -501,7 +518,7 @@ fn a_split_goes_where_the_other_side_keeps_its_keys() {
     let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
     assert_kept(dir.path(), &shelf, &pair.memory);
-    let files = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    let files = |dir: &Path| fields_in(dir).len();
     assert_eq!(files(dir.path()), 2, "the first field, and a layer");
     right.tidy(&[&shelf]).unwrap();
     assert_eq!(files(dir.path()), 2, "it takes none out");
@@ -599,7 +616,7 @@ fn many_small_layers_become_few() {
         }
     }
     assert_eq!(seen, [64], "eight times eight");
-    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    let files = fields_in(dir.path()).len();
     assert_eq!(files, 2, "the others went");
 }
 
@@ -627,15 +644,17 @@ fn a_large_state_is_read_back_from_all_its_layers() {
     let dir = tempfile::tempdir().unwrap();
     // Nothing is forgotten meanwhile, which would change keys too.
     let mut pair = Pair::new(Some(dir.path()), 100);
+    // So that two versions of each are within its page.
+    let put = |keys, byte| put_of(keys, byte, 220);
     let shelve = |pair: &mut Pair| {
         let shelving = pair.fielded.shelving().unwrap();
         pair.shelve(shelving)
     };
-    let files = || std::fs::read_dir(dir.path()).unwrap().count();
-    pair.apply(1, put(0..60_000, 1));
+    let files = || fields_in(dir.path()).len();
+    pair.apply(1, put(0..90_000, 1));
     let _shelf = shelve(&mut pair);
     let ground = files();
-    pair.apply(2, put(10_000..15_000, 2));
+    pair.apply(2, put(10_000..20_000, 2));
     let _shelf = shelve(&mut pair);
     let changed = files().saturating_sub(ground);
     assert!(changed >= 2, "{changed} files of what changed");
@@ -646,7 +665,7 @@ fn a_large_state_is_read_back_from_all_its_layers() {
         writes.delete(key.to_be_bytes())
     });
     pair.apply(4, Command::Kv(gone));
-    pair.apply(5, put(14_900..15_200, 5));
+    pair.apply(5, put(19_900..20_200, 5));
     let shelf = shelve(&mut pair);
     assert_eq!(layers(&shelf).len(), 3, "over the ground");
     assert_kept(dir.path(), &shelf, &pair.memory);
@@ -691,7 +710,7 @@ fn an_opened_state_keeps_the_files_of_another_while_that_counts() {
     pair.apply(2, put(100..103, 2));
     let shelved = pair.fielded.shelving().unwrap().write().unwrap();
     let since = shelved.shelf();
-    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let files = || fields_in(dir.path()).len();
     let both = files();
     let mut opened = Fielded::open(dir.path(), &before, &[since], Version::new(1)).unwrap();
     assert_eq!(files(), both, "both are there");
@@ -915,7 +934,7 @@ fn layers(shelf: &Shelf) -> Vec<u64> {
 #[test]
 fn the_ground_takes_in_what_changed() {
     let dir = tempfile::tempdir().unwrap();
-    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let files = || fields_in(dir.path()).len();
     // Nothing is forgotten meanwhile, which would change keys too.
     let mut pair = Pair::new(Some(dir.path()), 100);
     pair.apply(1, put(0..100, 1));
@@ -983,12 +1002,7 @@ fn the_ground_is_written_again_where_much_changed() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new(Some(dir.path()), 100);
     pair.apply(1, put(0..50_000, 1));
-    let files = || {
-        let files = std::fs::read_dir(dir.path()).unwrap();
-        files
-            .map(|file| file.unwrap().file_name())
-            .collect::<BTreeSet<_>>()
-    };
+    let files = || fields_in(dir.path());
     let shelving = pair.fielded.shelving().unwrap();
     let _shelf = pair.shelve(shelving);
     let ground = files();
@@ -999,7 +1013,7 @@ fn the_ground_is_written_again_where_much_changed() {
     assert_kept(dir.path(), &shelf, &pair.memory);
     assert_eq!(layers(&shelf), [10], "little changed there");
     let kept = files().intersection(&ground).count();
-    assert_eq!((ground.len(), kept), (24, 16), "in a third, much");
+    assert_eq!((ground.len(), kept), (7, 4), "in a third, much");
 
     // What little changed is not among the next that become one, and is read
     // again only once more goes into the ground.
@@ -1009,7 +1023,7 @@ fn the_ground_is_written_again_where_much_changed() {
         (layers(&pair.shelve(shelving)), pair.memory.clone())
     };
     let (mut version, mut seen) = (3_u64, Vec::new());
-    for key in 20_000..20_008 {
+    for key in 30_000..30_008 {
         version = version.saturating_add(1);
         (seen, _) = shelve(version, key..key.saturating_add(1));
     }
@@ -1039,7 +1053,7 @@ fn files_go_while_the_next_layer_is_written() {
         let (shelving, then) = std::mem::replace(&mut behind, next);
         let shelf = pair.shelve(shelving);
         assert_kept(dir.path(), &shelf, &then);
-        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        let files = fields_in(dir.path()).len();
         assert!(files <= 24, "{files} at {version}");
     }
 }
@@ -1049,7 +1063,7 @@ fn files_go_while_the_next_layer_is_written() {
 #[test]
 fn files_go_whatever_was_started_since() {
     let dir = tempfile::tempdir().unwrap();
-    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let files = || fields_in(dir.path()).len();
     let mut pair = Pair::new(Some(dir.path()), 1);
     let gather = |pair: &mut Pair, version: u8| {
         pair.apply(u64::from(version), put(0..10, version));
@@ -1074,7 +1088,7 @@ fn files_go_whatever_was_started_since() {
 #[test]
 fn what_a_layer_goes_over_stays_until_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
-    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let files = || fields_in(dir.path()).len();
     let mut pair = Pair::new(Some(dir.path()), 1);
     pair.apply(1, put(0..100, 1));
     let first = pair.fielded.shelving().unwrap();
