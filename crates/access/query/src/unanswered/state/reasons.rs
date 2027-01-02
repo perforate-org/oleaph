@@ -208,7 +208,8 @@ impl From<&Misroutine> for State {
             | Misroutine::EndLabel { .. } => Self::Syntax,
             Misroutine::Constant(_) => Self::Constant,
             Misroutine::Unset(_) => Self::NoValue,
-            Misroutine::Language(_) => Self::NoSetting,
+            Misroutine::Language(_) | Misroutine::NoSuch(_) => Self::NoSetting,
+            Misroutine::NoField { .. } => Self::UndefinedColumn,
             Misroutine::Defaulted { .. } => Self::Mistyped,
             _ => Self::InvalidFunction,
         }

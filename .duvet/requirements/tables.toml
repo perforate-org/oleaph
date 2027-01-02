@@ -238,5 +238,17 @@ target = "docs/tables.md#functions"
 quote = "A loop may go through the rows of a query, and ask others in each of its turns."
 
 [[spec]]
+target = "docs/tables.md#functions"
+quote = "A variable may be a whole row: a `RECORD` has the columns of whatever row it is given last, and one of the type `person` or `person%ROWTYPE` those of the table `person`."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "With `INTO STRICT` the query has to give one row, and `ASSERT` fails where its condition is not true."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "`PERFORM` computes what a query gives for all of its rows, and keeps none of it."
+
+[[spec]]
 target = "docs/tables.md#triggers"
 quote = "What a trigger does in a loop is done for one row after another, if it writes anything."

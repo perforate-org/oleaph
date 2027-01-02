@@ -155,6 +155,9 @@ eac64af209d520cf crates/access/gql/tests/queries/declared/functions/after.rs tri
 478a92c99e7ea249 crates/access/gql/tests/queries/declared/functions/loops.rs a_loop_goes_through_rows_and_asks_for_others
 6dd273e2918c2bfb crates/access/gql/tests/queries/declared/functions/loops.rs a_trigger_does_something_again_and_again
 9d20dbd479a845d2 crates/access/gql/tests/queries/declared/functions/loops.rs loops_go_on_until_they_are_told_to_end
+46b4cea72da86376 crates/access/gql/tests/queries/declared/functions/records.rs a_variable_may_be_a_whole_row
+ff5b5d82e7636b70 crates/access/gql/tests/queries/declared/functions/records.rs what_has_to_be_true_is
+509b3dd956c6e6a3 crates/access/gql/tests/queries/declared/functions/records.rs what_is_performed_is_done_for_every_row
 1cede0084e423a35 crates/access/gql/tests/queries/declared/functions/rows.rs the_rows_of_a_table_need_that
 232c037eb2b32102 crates/access/gql/tests/queries/declared/functions/steps.rs a_call_is_what_the_steps_come_to
 3b87f83402274583 crates/access/gql/tests/queries/declared/functions/steps.rs what_a_function_raises_fails_the_statement_where_it_is_reached
