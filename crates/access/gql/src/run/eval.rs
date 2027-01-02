@@ -13,6 +13,8 @@ use std::collections::BTreeSet;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{ListQuantifier, ValueType};
+use leaph_gql::postgres::PostgresFunction;
+use leaph_gql_eval::attempt::attempted;
 use leaph_gql_eval::part::part_of;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
@@ -227,6 +229,9 @@ impl<'f> Sight<'f> {
         if let Some(entry) = self.of_array(function, arguments, row)? {
             return Ok(entry);
         }
+        if let (Function::Postgres(PostgresFunction::Attempt), [value]) = (function, arguments) {
+            return self.attempt(value, row);
+        }
         let arguments = self.each(arguments, row)?;
         if let Function::System(function) = function {
             return Ok(self.facts.tell(function, &arguments)?);
@@ -239,6 +244,14 @@ impl<'f> Sight<'f> {
             }
             _ => value,
         })
+    }
+
+    /// What comes of computing `value`: an error of it is a value as well.
+    fn attempt(&self, value: &Expr, row: &Row) -> Result<Value, Fault> {
+        Ok(attempted(match self.eval(value, row) {
+            Ok(value) => Ok(value),
+            Err(why) => Err(why.failed()?),
+        }))
     }
 
     /// What `function` of `arguments` is, if that is an entry of an array that `row` has, or how

@@ -958,7 +958,9 @@ impl<'q> Terms<'q> {
             function,
             Function::Json(_) | Function::Postgres(_) | Function::Binary(_)
         );
-        Ok(if is_by_clocks { self.local(made) } else { made })
+        // What is attempted goes by them itself.
+        let is_attempt = function == Function::Postgres(PostgresFunction::Attempt);
+        Ok(if is_by_clocks && !is_attempt { self.local(made) } else { made })
     }
 
     /// The `property` of `of`.
