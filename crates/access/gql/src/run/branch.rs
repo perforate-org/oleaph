@@ -18,6 +18,29 @@ pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
         .collect()
 }
 
+/// The place that `row` came of, which is in `mark`.
+fn origin(mark: Slot, row: &Row) -> Option<u64> {
+    if let Value::Uint64(mark) = &*row.held(mark).value() {
+        Some(*mark)
+    } else {
+        None
+    }
+}
+
+/// What of `found` came of each of so `many` rows, by its `mark`; without one they came of the
+/// first.
+pub(super) fn each(mark: Option<Slot>, found: Vec<Row>, many: usize) -> Vec<Vec<Row>> {
+    let mut each = vec![Vec::new(); many];
+    for row in found {
+        let origin = mark.map_or(Some(0), |mark| origin(mark, &row));
+        let place = origin.and_then(|origin| usize::try_from(origin).ok());
+        if let Some(rows) = place.and_then(|place| each.get_mut(place)) {
+            rows.push(row);
+        }
+    }
+    each
+}
+
 /// `row` with each of `found`, whose `fills` it takes, or what becomes of
 /// it when there are none.
 pub(super) fn beside(
@@ -73,11 +96,7 @@ impl Marked {
 
     /// The place that `row` came of.
     fn origin(&self, row: &Row) -> Option<u64> {
-        if let Value::Uint64(mark) = &*row.held(self.mark).value() {
-            Some(*mark)
-        } else {
-            None
-        }
+        origin(self.mark, row)
     }
 
     /// What was found, and those of `rows`, which it was found for, that

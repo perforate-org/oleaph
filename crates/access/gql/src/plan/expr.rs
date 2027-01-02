@@ -314,6 +314,34 @@ pub(crate) enum Expr {
     /// What the third comes to, entry after entry of the second, a list: the first variable is what
     /// it came to before, at first the first, and the other one is the entry.
     Reduced([Slot; 2], Box<[Self; 3]>),
+    /// What something comes to, turn after turn.
+    Iterated(Box<Turns>),
+}
+
+/// What is made of values turn after turn, while something is true of them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Turns {
+    /// Where the values that one turn leaves to the next lie, and then what else a turn works out.
+    pub slots: Vec<Slot>,
+    /// What the first of these are to begin with.
+    pub first: Vec<Expr>,
+    /// What has to be true for there to be another turn.
+    pub goes_on: Expr,
+    /// What a turn puts in the other places, one after another.
+    pub steps: Vec<Expr>,
+    /// What the values are after a turn, each by what they all were in it.
+    pub next: Vec<Expr>,
+    /// What all comes to once there is no other turn.
+    pub made: Expr,
+}
+
+impl Turns {
+    /// The expressions it is made of.
+    fn exprs(&mut self) -> Vec<&mut Expr> {
+        let first = self.first.iter_mut().chain([&mut self.goes_on]);
+        let turn = self.steps.iter_mut().chain(&mut self.next);
+        first.chain(turn).chain([&mut self.made]).collect()
+    }
 }
 
 impl Expr {
@@ -338,6 +366,7 @@ impl Expr {
                 cases.chain([&mut **last]).collect()
             }
             Self::Record(fields) => fields.iter_mut().map(|(_, value)| value).collect(),
+            Self::Iterated(turns) => turns.exprs(),
         }
     }
 
@@ -352,6 +381,7 @@ impl Expr {
                 std::slice::from_ref(slot)
             }
             Self::Reduced(slots, _) => slots,
+            Self::Iterated(turns) => turns.slots.as_slice(),
             _ => &[],
         }
     }

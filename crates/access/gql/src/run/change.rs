@@ -48,8 +48,8 @@ use crate::catalog::table::preset::Mint;
 use crate::plan::change::{Apart, Change, Fresh, Leaving, Left, Made, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
-use crate::row::Row;
 use crate::row::element::{Edge, Element, Owner};
+use crate::row::{Held, Row};
 use crate::run::facts::gathered::is_within_bounds;
 
 /// What properties are to be: the bytes of a value, or nothing.
@@ -341,7 +341,7 @@ async fn rewrite<G: Graph>(
 
 /// The vertices that `row` holds, near which a new one of it is best.
 fn beside(row: &Row) -> impl Iterator<Item = GlobalVertexId> {
-    let elements = row.filled().flat_map(|(_, held)| held.elements());
+    let elements = row.into_iter().flat_map(Held::elements);
     elements.filter_map(Element::vertex)
 }
 

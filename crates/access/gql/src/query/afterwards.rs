@@ -10,6 +10,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::mem;
 use std::ptr;
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ use crate::parsed::defining::views::triggers::series::{
 use crate::plan::given::of_session;
 use crate::query::answer::{Answered, Unplaced};
 use crate::run::change::reckon::{Fields, reckoned, value_of};
+use crate::run::eval::turning::Toil;
 use crate::run::facts::Facts;
 use crate::run::facts::gathered::weight::Weigh;
 use crate::run::facts::witnessed::Event;
@@ -101,10 +103,13 @@ impl Doer for Everyone<'_> {
 #[derive(Debug)]
 struct Job {
     told: Arc<Told>,
-    /// How many of its steps are done.
-    done: usize,
+    /// The place of its next step.
+    next: usize,
     /// What is known of each row, or at all where it is for none.
     records: Vec<Fields>,
+    /// What is known of those that the loops under way are over for, each in its place among all
+    /// that the loop began with.
+    over: Vec<Vec<Option<Fields>>>,
     tables: Tables,
 }
 
@@ -148,6 +153,8 @@ pub(super) struct Afterwards<'a, D> {
     given: BTreeMap<String, Value>,
     /// What the triggers do of each table that something was done to or may be.
     calls: BTreeMap<Rows, Vec<Call>>,
+    /// The turns that their loops made.
+    toil: Toil,
 }
 
 impl<'a, D: Doer> Afterwards<'a, D> {
@@ -176,6 +183,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
             whole,
             given: of_session(given),
             calls: BTreeMap::new(),
+            toil: Toil::default(),
         }
     }
 
@@ -192,11 +200,11 @@ impl<'a, D: Doer> Afterwards<'a, D> {
                 continue;
             };
             let told = Arc::clone(&job.told);
-            let Some(step) = told.steps.get(job.done) else {
+            let Some(step) = told.steps.get(job.next) else {
                 pile.push(due);
                 continue;
             };
-            job.done = job.done.saturating_add(1);
+            job.next = job.next.saturating_add(1);
             let next = match step {
                 Step::Reckon(reckoning) => {
                     let says = (reckoning.value(), reckoning.reads());
@@ -205,6 +213,19 @@ impl<'a, D: Doer> Afterwards<'a, D> {
                     None
                 }
                 Step::Ask(asking) => self.ask(run, &mut job, asking).await?,
+                Step::Begin => {
+                    job.over.push(vec![None; job.records.len()]);
+                    None
+                }
+                Step::Turn(again, end) => {
+                    self.toil.turn()?;
+                    job.turn(again, *end);
+                    None
+                }
+                Step::Again(turn) => {
+                    job.next = *turn;
+                    None
+                }
             };
             due.jobs.push_front(job);
             pile.push(due);
@@ -363,7 +384,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
     ///
     /// It is as long as they only add rows, no two to the same table, and none reads one of those
     /// or holds what it adds against it. At most one has others told of something, in the order
-    /// of the rows then. What is called for the rows that are added has to be so too; a trigger
+    /// of the rows then, and none does either turn after turn. What is called for the rows that are added has to be so too; a trigger
     /// that is called once for a statement tells how many of these there are.
     fn is_together<'s>(&'s self, calls: impl Iterator<Item = &'s Call>) -> bool {
         let none = BTreeSet::new();
@@ -376,7 +397,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
             looks_at.extend(&told.looks_at);
             let acts = || told.asks().map(|asking| asking.act);
             tells = tells.saturating_add(acts().filter(|act| *act == Act::Tell).count());
-            if acts().any(|act| act == Act::Change) {
+            if acts().any(|act| act == Act::Change) || told.adds_by_turns() {
                 return false;
             }
             let of = |rows, level| self.calls((rows, level), TriggerEvent::Insert, &none);
@@ -409,7 +430,21 @@ impl Told {
     fn asks(&self) -> impl Iterator<Item = &Asking> {
         self.steps.iter().filter_map(|step| match step {
             Step::Ask(asking) => Some(&**asking),
-            Step::Reckon(_) => None,
+            Step::Reckon(_) | Step::Begin | Step::Turn(..) | Step::Again(_) => None,
+        })
+    }
+
+    /// Whether a loop of it adds rows or has others told of something, turn after turn.
+    fn adds_by_turns(&self) -> bool {
+        let mut loops = 0_usize;
+        self.steps.iter().any(|step| {
+            match step {
+                Step::Begin => loops = loops.saturating_add(1),
+                Step::Again(_) => loops = loops.saturating_sub(1),
+                Step::Reckon(_) | Step::Turn(..) => {}
+                Step::Ask(asking) => return loops > 0 && asking.act != Act::Look,
+            }
+            false
         })
     }
 
@@ -490,8 +525,9 @@ impl Made {
         };
         self.jobs.push_back(Job {
             told,
-            done: 0,
+            next: 0,
             records,
+            over: Vec::new(),
             tables,
         });
         Ok(())
@@ -520,6 +556,31 @@ impl Job {
             if let Value::Record(fields) = says {
                 record.extend(fields);
             }
+        }
+    }
+
+    /// Goes on with another turn of the loop that began last, for the records that have `again`
+    /// true. Once there is none, goes on with the step at `end`, for all that the loop began with.
+    fn turn(&mut self, again: &str, end: usize) {
+        let Some(mut over) = self.over.pop() else {
+            return;
+        };
+        let mut records = mem::take(&mut self.records).into_iter();
+        for place in over.iter_mut().filter(|place| place.is_none()) {
+            let Some(record) = records.next() else {
+                break;
+            };
+            if record.get(again) == Some(&Value::Bool(true)) {
+                self.records.push(record);
+            } else {
+                *place = Some(record);
+            }
+        }
+        if self.records.is_empty() {
+            self.records = over.into_iter().flatten().collect();
+            self.next = end;
+        } else {
+            self.over.push(over);
         }
     }
 
