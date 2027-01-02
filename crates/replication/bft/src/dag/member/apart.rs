@@ -34,6 +34,7 @@ use crate::dag::{BlockId, Making, Slot, Standing, Subdag};
 use crate::replica::{Fate, Parted};
 
 mod ahead;
+pub(super) mod pouring;
 mod room;
 
 #[cfg(test)]
@@ -204,9 +205,9 @@ impl Applier {
     }
 
     /// Whether the heights to come are to be foretold, by how long the last
-    /// took.
-    pub(super) const fn foretells(&self) -> bool {
-        self.ahead.is_some() && self.warmth.holds()
+    /// took: not while `waiting` of those before are yet to be handed over.
+    pub(super) const fn foretells(&self, waiting: usize) -> bool {
+        self.ahead.is_some() && self.warmth.holds() && waiting == 0
     }
 
     /// Learns that the consensus, which handed over the heights up to
@@ -230,9 +231,8 @@ impl Applier {
         let Some((from, fresh)) = self.foretold.learn(handed, foreseen) else {
             return;
         };
-        // Who decides after a change, is not known before it.
         let loads = fresh.iter().map_while(what);
-        let loads: Vec<Load> = loads.take_while(|load| !load.changes()).collect();
+        let loads: Vec<Load> = loads.take_while(Load::runs_ahead).collect();
         if let Some(ahead) = &self.ahead {
             ahead.expect(from, loads);
         }
@@ -257,11 +257,11 @@ impl Applier {
     }
 
     /// Whether the member is to make blocks from now on, by how many heights
-    /// wait: `None` while that is as it last said. With many, a block each
+    /// wait, `waiting` of them yet to be handed over: `None` while that is as it last said. With many, a block each
     /// time the consensus learned that some ran.
-    pub(super) fn turned(&mut self) -> Option<Making> {
+    pub(super) fn turned(&mut self, waiting: usize) -> Option<Making> {
         let learned = std::mem::take(&mut self.learned);
-        let now = match (self.owed > QUEUED, learned) {
+        let now = match (self.owed.saturating_add(waiting) > QUEUED, learned) {
             (false, _) => Making::Goes,
             (true, 0) if self.making == Making::Once => return None,
             (true, 0) => Making::Halts,
@@ -273,10 +273,10 @@ impl Applier {
         (std::mem::replace(&mut self.making, now) != now).then_some(now)
     }
 
-    /// Whether the heights that wait let the member run what it is given in
-    /// time.
-    pub(super) const fn standing(&self) -> Standing {
-        if self.owed > LATE {
+    /// Whether the heights that wait, `waiting` of them yet to be handed over,
+    /// let the member run what it is given in time.
+    pub(super) const fn standing(&self, waiting: usize) -> Standing {
+        if self.owed.saturating_add(waiting) > LATE {
             Standing::Behind
         } else {
             Standing::Abreast
@@ -293,7 +293,7 @@ impl Applier {
         // Whoever decides after a change is not known before it.
         if let Some(ahead) = &self.ahead
             && self.owed >= CROWDED
-            && !due.load().changes()
+            && due.load().runs_ahead()
         {
             ahead.follow(due.load());
         }

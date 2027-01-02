@@ -39,6 +39,7 @@ use oleaph_graph::{
 use oleaph_logs::Entry;
 
 use crate::across::{Deadline, Primary, TxnId};
+use crate::command::body::Chance;
 use crate::command::body::Release;
 use crate::command::call::Call;
 use crate::command::kept::running::leaving::Leaving;
@@ -280,6 +281,8 @@ pub struct Claim {
     release: Release,
     /// The moment it ran at.
     now: Deadline,
+    /// What the random values it drew were made of.
+    chance: Chance,
     /// Everything it read.
     read: Scout,
     /// The shards it touched, in the order of their first keys, each as the
@@ -309,14 +312,24 @@ impl Claim {
         });
         let runs = call.app_name().is_some() && call.body().is_none();
         let stands = runs && apart && (1..=MAX_PARTS).contains(&shards.len());
+        let chance = call.chance_of(Chance::Missing);
         stands.then_some(Self {
             space,
             call,
             release,
             now,
+            chance,
             read,
             shards,
         })
+    }
+
+    /// The same, of a call that drew of `chance`, as far as its coordinator
+    /// may choose that ([`Call::chance_of`]).
+    #[must_use]
+    pub fn drawing_from(self, chance: Chance) -> Self {
+        let chance = self.call.chance_of(chance);
+        Self { chance, ..self }
     }
 
     /// The call.
@@ -371,13 +384,14 @@ impl Claim {
         Ok(ClaimDigest::of(&encoded))
     }
 
-    /// Appends `space u32 | call | release | now u64 | read | count u32 |
-    /// (keys | version u64)*`, the keys as [`Spans::encode`] writes them.
+    /// Appends `space u32 | call | release | now u64 | chance | read | count u32
+    /// | (keys | version u64)*`, the keys as [`Spans::encode`] writes them.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.space.get().to_le_bytes());
         self.call.encode(out)?;
         self.release.encode(out);
         self.now.encode(out);
+        self.chance.encode(out);
         self.read.encode(out)?;
         put_len(out, self.shards.len())?;
         for (keys, at) in &self.shards {
@@ -393,13 +407,15 @@ impl Claim {
         let call = Call::decode(reader)?;
         let release = Release::decode(reader)?;
         let now = Deadline::decode(reader)?;
+        let chance = Chance::decode(reader)?;
         let read = Scout::decode(reader)?;
         let mut shards = Vec::new();
         for _ in 0..reader.read::<u32>()? {
             let keys = Spans::decode(reader)?;
             shards.push((keys, Version::new(reader.read()?)));
         }
-        Self::new((space, call), (release, now), read, shards).ok_or(DecodeError::Invalid)
+        let claim = Self::new((space, call), (release, now), read, shards);
+        Ok(claim.ok_or(DecodeError::Invalid)?.drawing_from(chance))
     }
 }
 
@@ -504,7 +520,9 @@ impl Ahead {
             return Founded::refused(0, unfounded);
         }
         let kept = match resolve(&self.claim.call) {
-            Ok(kept) if kept.release() == Some(self.claim.release) => kept,
+            Ok(kept) if kept.release() == Some(self.claim.release) => {
+                kept.drawing_from(self.claim.chance)
+            }
             Ok(_) => return Founded::refused(0, Abort::Reinstalled),
             Err(abort) => return Founded::refused(0, abort),
         };

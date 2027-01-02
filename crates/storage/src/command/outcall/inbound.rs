@@ -37,11 +37,6 @@ impl Incoming {
         (self.method, self.target, self.headers, self.body)
     }
 
-    /// The path and query it asks for, under the app's mount.
-    pub(crate) fn target(&self) -> &str {
-        &self.target
-    }
-
     /// What it asks the app to do.
     pub(crate) const fn method(&self) -> Method {
         self.method
@@ -64,6 +59,15 @@ impl TryFrom<&Incoming> for Vec<u8> {
         put_bytes(&mut out, &incoming.body).map_err(Error::too_large)?;
         Ok(out)
     }
+}
+
+/// The method and the target that the bytes of an [`Incoming`] begin with: what
+/// is large comes after.
+pub(crate) fn head(bytes: &[u8]) -> Option<(Method, &str)> {
+    let mut reader = Reader::new(bytes);
+    let method = Method::of(reader.read().ok()?).ok()?;
+    let target = std::str::from_utf8(reader.bytes().ok()?).ok()?;
+    Some((method, target))
 }
 
 /// Reads what the bytes of an [`Incoming`] hold.

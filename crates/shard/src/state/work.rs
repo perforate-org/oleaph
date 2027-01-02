@@ -23,6 +23,18 @@ pub(super) enum Work {
     Drafted(Box<Drafted>),
 }
 
+impl Work {
+    /// The work, with what the command made of the graph as it applied.
+    pub(super) fn drafted(self, drafted: Drafted) -> Self {
+        let drafted = Box::new(drafted);
+        if let Self::Edges(edges) = self {
+            Self::Whole(drafted, edges)
+        } else {
+            Self::Drafted(drafted)
+        }
+    }
+}
+
 /// What a command changes in the pages a graph is in, and nothing a read sees.
 pub(super) enum Paging {
     /// Some of partitions on their way in are staged.

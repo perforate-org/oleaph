@@ -66,10 +66,11 @@ impl<P: Clone + Ord + Hash, E: Copy> Reached<P, E> {
         let mut places: Vec<_> = new.keys().cloned().collect();
         places.sort_unstable();
         // The last of them are often most of them.
-        if new.len() > self.places.len() {
-            mem::swap(&mut self.places, &mut new);
-        }
-        self.places.extend(new);
+        let mut both = [mem::take(&mut self.places), new];
+        both.sort_by_key(HashMap::len);
+        let [fewer, mut most] = both;
+        most.extend(fewer);
+        self.places = most;
         places
     }
 

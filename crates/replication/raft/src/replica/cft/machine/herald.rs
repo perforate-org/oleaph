@@ -96,25 +96,42 @@ pub(crate) mod testing {
 
     use oleaph_shard::SpaceId;
     use oleaph_storage::{
-        AppName, Body, Call, Calling, Command, Install, Interpret, Interpreted, Language, Level,
-        Library, Lines, LogEntry, Place, Published, Said, Scribe, interpret_with, log_with,
+        AppName, Body, Call, Calling, Chance, Command, Install, Interpret, Interpreted, Language,
+        Level, Library, Lines, LogEntry, Place, Published, Said, Scribe, WriteBatch,
+        interpret_with, log_with,
     };
     use parking_lot::Mutex;
 
     use super::Herald;
 
+    /// The key of the app that holds what its last `draw` may draw from.
+    pub(crate) const DRAWN: &str = "app/chat/drawn";
+
     /// A stand-in for an app's Wasm: a call publishes its procedure's name
-    /// on the channel `room`.
+    /// on the channel `room`, and `draw` writes what it may draw random values
+    /// from to the key [`DRAWN`].
     struct Saying;
+
+    /// What `chance` holds, or its name when it holds nothing.
+    fn told(chance: Chance) -> Vec<u8> {
+        match chance {
+            Chance::Drawn(drawn) => drawn.to_vec(),
+            Chance::Call | Chance::Missing | _ => format!("{chance:?}").into_bytes(),
+        }
+    }
 
     impl Interpret for Saying {
         fn interpret(
             &self,
-            _body: Body<'_>,
+            body: Body<'_>,
             call: &Call,
             session: &mut Calling<'_, '_>,
         ) -> Interpreted {
             let name = String::from_utf8_lossy(call.procedure_name().unwrap());
+            if name == "draw" {
+                session.write(WriteBatch::new().put(DRAWN, told(body.chance())));
+                return Interpreted::Replied(Vec::new());
+            }
             let mut lines = Lines::NONE;
             lines.push(Level::Info, &name);
             session.ran(0, lines);

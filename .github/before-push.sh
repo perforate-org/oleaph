@@ -99,7 +99,7 @@ changed="$(git diff --name-only "$base" "$head")"
 check "formatting" cargo cargo fmt --all --check
 check "design decisions" ael env AEL_NO_DAEMON=1 ael check --yes --strict --base "$base"
 if changes_rust; then
-  check "deslop-please" deslop-please deslop-please
+  check "deslop-please" deslop-please deslop-please --allow .deslop-please.allow
   check "unused dependencies" cargo-machete cargo machete
   check "clippy" cargo cargo clippy --workspace --all-targets --locked -- -D warnings
   # Their tests turn BFT on, so not with `--all-targets`.

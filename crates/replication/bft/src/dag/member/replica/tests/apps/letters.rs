@@ -13,7 +13,7 @@ use oleaph_storage::{
     Call, Command, Deadline, Given, KvState, OutcallId, SignInApp, Version, Whereabouts, WriteBatch,
 };
 
-use super::{Cluster, EXPIRY};
+use super::super::{Cluster, EXPIRY};
 use crate::committee::Weight;
 use crate::dag::Hears as _;
 use crate::fixture::{caller, ingress, kept, vouchers};

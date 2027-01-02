@@ -1,15 +1,17 @@
 //! Calls across shards that trust no coordinator.
 
-use oleaph_levels::Level;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use oleaph_levels::Level;
 
 use super::apps::{command, install, prepare, shop, version};
 use super::interpreting;
 use crate::across::{Deadline, Moments, Primary, TxnId};
 use crate::command::Command;
 use crate::command::ahead::{Ahead, Claim};
-use crate::command::body::Digest;
+use crate::command::body::Chance;
+use crate::command::body::{Access, Digest};
 use crate::command::call::Call;
 use crate::command::install::{Allowance, DaemonName, Install};
 use crate::command::kept::running::Kept;
@@ -19,6 +21,7 @@ use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::outcall::{OutcallId, Outcalled};
 use crate::command::script::asked::{Asked, Published, Said};
+use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Missing, Scout};
 use crate::command::script::worked::{Recalled, Recalling};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare, Whole};
@@ -141,6 +144,38 @@ fn claim_of(call: Call, body: &str, read: Scout) -> Claim {
 fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
     let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
     command(state, 3, Command::Ahead(Box::new(ahead)))
+}
+
+/// Checks that `call`, whose claim says that it drew of what its coordinator
+/// chose, draws of `drawn` on each shard, whatever that has for its own calls.
+fn draws(call: Call, drawn: &str) {
+    let body = "chance app/shop/b\nchance app/shop/y";
+    let mut states = shards(body);
+    let claim = claim_of(call, body, read(&states, body));
+    let claim = claim.drawing_from(Chance::Drawn([9; 32]));
+    let chances = [Chance::Drawn([7; 32]), Chance::Missing];
+    for (place, (state, chance)) in states.iter_mut().zip(chances).enumerate() {
+        let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
+        let encoded = Command::Ahead(Box::new(ahead)).encode().unwrap();
+        let read = Command::decode(Level::FIRST, encoded.payload()).unwrap();
+        let at = (Version::new(3), Deadline::ZERO);
+        let sent = state.apply_tried(at, (read, None, chance), &mut Graphless, |_| {});
+        assert_eq!(sent, Ok(prepared()), "shard {place}");
+    }
+    let of = |state, key| {
+        let written = WriteBatch::new().put(key, drawn);
+        assert_eq!(*part(state).transaction().writes(), written);
+    };
+    of(&states[0], "app/shop/b");
+    of(&states[1], "app/shop/y");
+}
+
+#[test]
+fn a_coordinator_chooses_what_only_a_call_that_reads_draws() {
+    draws(call().with_access(Access::Read), "Drawn");
+    draws(call(), "Missing");
+    let given = call().drawing(Some(crate::Random::Given([5; 32])));
+    draws(given, "Given");
 }
 
 /// What a part told that it prepared comes to: it makes no version.
@@ -354,6 +389,23 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
         send(&mut states[0].clone(), &claim, 0),
         Outcome::Aborted(Abort::Unfounded(ID))
     );
+}
+
+/// It knows its values and that it runs, so that it could else get out of it
+/// by reaching for what it may not.
+#[test]
+fn a_call_that_was_given_its_values_and_strays_has_run_and_failed() {
+    let strays = "put elsewhere 1";
+    for body in [strays, "put app/shop/b 1\nput elsewhere 1"] {
+        let given = call().drawing(Some(crate::Random::Given([5; 32])));
+        let mut states = shards(body);
+        let claim = claim_of(given, body, read(&states, body));
+        for (place, state) in states.iter_mut().enumerate() {
+            assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+            let writes = part(state).transaction().writes();
+            assert_eq!(*writes, WriteBatch::new(), "shard {place}");
+        }
+    }
 }
 
 #[test]

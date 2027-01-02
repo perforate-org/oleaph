@@ -81,6 +81,21 @@ fn a_docket_is_read_once_until_it_forgets() {
 }
 
 #[test]
+fn an_order_that_asks_for_a_value_reads_as_it_did() {
+    let order = signed(ingress(1, 1, b"put".to_vec()));
+    let docket = Docket::new(order.encode());
+    let callers = Callers::default();
+    let first = docket.read(&callers).unwrap();
+    let asks = docket.clone().asking();
+    assert_eq!(asks.as_bytes().len(), docket.as_bytes().len() + 1);
+    assert!(Arc::ptr_eq(&first, &asks.read(&callers).unwrap()), "known");
+    let sent = Docket::new(asks.as_bytes().to_vec());
+    assert_eq!(**sent.read(&callers).unwrap(), order);
+    let bare = Docket::new(Order::Ask.encode());
+    assert_eq!(**bare.read(&callers).unwrap(), Order::Ask);
+}
+
+#[test]
 fn what_was_read_counts_only_while_the_shard_keeps_the_same_chains() {
     let order = signed(ingress(1, 1, b"put".to_vec()));
     let mut callers = Callers::default();

@@ -7,6 +7,7 @@ use proptest::collection::vec;
 use proptest::prelude::{Just, Strategy, any, prop_oneof};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 
+use super::held::bytes_in_order;
 use super::reached::Reached;
 use super::{Held, Kept, Ring, Route, Shortest, Side, Taking};
 
@@ -271,6 +272,42 @@ fn what_was_reached_is_not_reached_again() {
     );
     assert!(reached.grow(Kept::All, [('c', 1, 0)], |_| true).is_empty());
     assert_eq!(reached.held().vertices(), 2);
+}
+
+#[test]
+fn of_several_edges_to_a_place_one_is_held_if_one_is_kept() {
+    let held = |kept| {
+        let mut reached = Reached::at(0);
+        let steps = ('a'..='z').map(|edge| (edge, 0, 1));
+        assert_eq!(reached.grow(kept, steps, |_| true), [1]);
+        reached.held().bytes()
+    };
+    let more = held(Kept::All) - held(Kept::One);
+    assert_eq!(more, 25 * size_of::<(char, i32)>());
+}
+
+#[test]
+fn what_is_not_wanted_is_not_reached() {
+    let mut reached = Reached::at(0);
+    let steps = [('a', 0, 1), ('b', 0, 2)];
+    assert_eq!(reached.grow(Kept::All, steps, |place| *place == 2), [2]);
+}
+
+#[test]
+fn a_ring_tells_no_more_than_two_beginnings_apart() {
+    // By each of five edges one comes to a vertex of its own, and from there to 9.
+    let mut ring = Ring::<u32, u32>::new(0, Taking::EitherWay, Kept::One, None);
+    ring.found(&HashMap::from([(0, (1..=5).map(|to| (to, to)).collect())]));
+    assert_eq!(ring.held().vertices(), 6);
+    let lead = (1..=5).map(|from| (from, vec![(from + 10, 9)]));
+    ring.found(&lead.collect());
+    assert_eq!(ring.held().vertices(), 8);
+}
+
+#[test]
+fn a_map_in_order_makes_room_for_some_at_once() {
+    let room = [0, 1, 11, 12].map(bytes_in_order::<u64>);
+    assert_eq!(room, [0, 88, 88, 96]);
 }
 
 #[test]

@@ -51,7 +51,6 @@ impl Held {
 /// What a map in order of `many` entries of a type takes.
 pub(super) const fn bytes_in_order<T>(many: usize) -> usize {
     match many {
-        0 => 0,
         1..=LEAF => bytes_of::<T>(LEAF),
         _ => bytes_of::<T>(many),
     }

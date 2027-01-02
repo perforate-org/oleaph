@@ -9,6 +9,7 @@ use super::interpreting;
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::app::AppName;
+use crate::command::body::{Chance, Random};
 use crate::command::call::Call;
 use crate::command::install::{Curb, Install};
 use crate::command::kept::usage::Spent;
@@ -97,7 +98,7 @@ fn next(state: &KvState) -> Version {
 /// Applies `command` in its turn.
 fn turn(state: &mut KvState, command: Command) -> Outcome {
     let stamp = (next(state), NOW);
-    let outcome = state.apply_tried(stamp, (command, None), &mut Graphless, |_| {});
+    let outcome = state.apply_tried(stamp, (command, None, Chance::Call), &mut Graphless, |_| {});
     outcome.unwrap_or_else(|never| match never {})
 }
 
@@ -108,12 +109,12 @@ fn put(key: &str) -> Command {
 /// `commands`, each at a version and with what it came to before its turn, if
 /// it is a call: run one after another.
 fn tried(state: &KvState, commands: Vec<Command>) -> Vec<(Version, Command, Option<Tried>)> {
-    let (trials, held) = (state.trials(NOW), Spans::from(Span::FULL));
+    let (trials, held) = (state.trials((NOW, Chance::Call)), Spans::from(Span::FULL));
     let versions = (next(state).get()..).map(Version::new);
     let each = versions.zip(commands).map(|(version, command)| {
         let tried = command.call().map(|call| {
             let tried = trials.try_call(call, &held).unwrap();
-            assert!(state.may_apart(call, &tried));
+            assert!(state.may_apart(call, (&tried, Chance::Call)));
             tried
         });
         (version, command, tried)
@@ -130,7 +131,7 @@ fn apart(state: &mut KvState, commands: Vec<Command>, hands: u8) -> Option<Vec<O
     let (mut told, mut expected) = (Told::default(), Told::default());
     let came = all.iter().map(|(version, command, _)| {
         let noted = |noted: Noted<'_>| expected.note(noted);
-        let one = (command.clone(), None);
+        let one = (command.clone(), None, Chance::Call);
         let outcome = in_turn.apply_tried((*version, NOW), one, &mut Graphless, noted);
         outcome.unwrap_or_else(|never| match never {})
     });
@@ -238,12 +239,46 @@ fn a_call_of_an_app_that_is_not_to_spend_more_waits_for_its_turn() {
     };
     let _curbed = turn(&mut state, Command::Install(curb));
     let may = calls.iter().zip(&tries);
-    let may = may.map(|(call, (.., tried))| state.may_apart(call, tried.as_ref().unwrap()));
+    let may = may
+        .map(|(call, (.., tried))| state.may_apart(call, (tried.as_ref().unwrap(), Chance::Call)));
     assert_eq!(may.collect::<Vec<_>>(), [false, true]);
     let [cart, shop] = &calls;
     let of_cart = tries.first().and_then(|(.., tried)| tried.as_ref());
-    assert!(!shard().may_apart(shop, of_cart.unwrap()), "another call");
-    assert!(shard().may_apart(cart, of_cart.unwrap()));
+    assert!(
+        !shard().may_apart(shop, (of_cart.unwrap(), Chance::Call)),
+        "another call"
+    );
+    assert!(shard().may_apart(cart, (of_cart.unwrap(), Chance::Call)));
+}
+
+#[test]
+fn a_call_that_drew_of_another_chance_than_it_is_to_waits_for_its_turn() {
+    let mut state = shard();
+    let (cart, held) = (call(0, 0), Spans::from(Span::FULL));
+    let [of, other] = [1, 2].map(|drawn| Chance::Drawn([drawn; 32]));
+    let tried = state.trials((NOW, of)).try_call(&cart, &held).unwrap();
+    let may = [of, other, Chance::Missing, Chance::Call];
+    let may = may.map(|chance| state.may_apart(&cart, (&tried, chance)));
+    assert_eq!(may, [true, false, false, false]);
+
+    let stamp = (next(&state), NOW);
+    let mut in_turn = state.clone();
+    let one = (Command::Call(cart), None, of);
+    let outcome = in_turn.apply_tried(stamp, one, &mut Graphless, |_| {});
+    let coming = vec![(stamp.0, Coming::Tried(tried.into()))];
+    let mut told = Told::default();
+    let applied = state.apply_tried_apart(NOW, coming, NonZeroUsize::MIN, &mut told);
+    assert_eq!(applied.unwrap(), Some(vec![outcome.unwrap()]));
+    assert_eq!(state, in_turn);
+}
+
+#[test]
+fn a_call_that_was_given_what_it_draws_of_waits_for_its_turn() {
+    let (state, held) = (shard(), Spans::from(Span::FULL));
+    let given = call(0, 0).drawing(Some(Random::Given([7; 32])));
+    let tried = state.trials((NOW, Chance::Missing)).try_call(&given, &held);
+    let tried = tried.expect("it runs ahead");
+    assert!(!state.may_apart(&given, (&tried, Chance::Missing)));
 }
 
 proptest! {

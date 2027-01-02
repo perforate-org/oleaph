@@ -134,7 +134,11 @@ impl<'ears, S: Shards> Listening<'ears, S> {
         call: oleaph_storage::Call,
         reads: Reads,
     ) -> Option<Reply> {
-        let Some(read) = Read::app(self.moment, call) else {
+        let chance = match call.fresh_chance() {
+            Ok(chance) => chance,
+            Err(error) => return Some(Reply::Failed(error.to_string())),
+        };
+        let Some(read) = Read::app((self.moment, chance), call) else {
             let why = "what is kept up to date only reads";
             return Some(Reply::Failed(why.to_owned()));
         };

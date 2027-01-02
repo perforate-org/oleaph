@@ -55,9 +55,18 @@ jobs:
             case "$archive" in "oleaph-$version-"*) ;; *) echo "$archive is not of $version" >&2; exit 1 ;; esac
           done
           sha256sum -- * > SHA256SUMS
+      # An archive of a cluster has the program alone (docs/backup.md).
+      - name: The programs in them
+        run: |
+          mkdir programs
+          for archive in archives/*.tar.gz; do tar xzf "$archive" -C programs; done
+          ls -l programs/*/oleaph programs/*/oleaph.exe
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: archives/*.tar.gz
+          subject-path: |
+            archives/*.tar.gz
+            programs/*/oleaph
+            programs/*/oleaph.exe
       - name: Draft it
         env:
           GH_TOKEN: ${{ github.token }}

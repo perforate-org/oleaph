@@ -128,11 +128,19 @@ pub enum Broken {
     #[error("the archive holds another log of {0}: archive to a new directory")]
     Foreign(ShardId),
     /// Another release wrote it.
-    #[error(transparent)]
+    #[error("{}{}", .0, instead(.0))]
     Release(#[from] Foreign),
     /// It does not cover the moment asked for.
     #[error(transparent)]
     Unplayable(#[from] Unplayable),
+}
+
+/// What to do about an archive that is `foreign`, if anything.
+const fn instead(foreign: &Foreign) -> &'static str {
+    match foreign {
+        Foreign::Other { .. } => ": `oleaph program` takes the one that does out of the archive",
+        Foreign::Unnamed(_) | Foreign::Io(_) | _ => "",
+    }
 }
 
 type Result<T, E = Broken> = std::result::Result<T, E>;

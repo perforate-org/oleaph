@@ -40,6 +40,15 @@
 ///   prepares its part of no other (`Handlers::owes`), and another shard
 ///   prepares its own only once shown that the home did, for the same claim
 ///   (`grounds::heard`): an answer someone made up locks nothing anywhere.
+/// - A call may draw a random value, which nobody may know before the call is
+///   sure to run, nor choose, nor back out of once it is known. So the home
+///   first takes the request with a value of its own (`Order::Ask`,
+///   `specs/beacon`), and keeps both until the request ran: from then on it
+///   prepares its part only for a claim with that value, as of an answer that
+///   it owes, and another shard only once shown that it did. Whoever asked may
+///   stop there, and a member of the home goes on: any call will do that
+///   delivers the request. An app that fails with that value has run too: its
+///   request is taken, and what it came to is that it failed.
 /// - What else a call leaves besides its writes, its outcalls and what it
 ///   publishes (`Leaving`), goes with its part on some shard: here a call
 ///   asks for one thing, which the home keeps as its part commits
@@ -64,6 +73,8 @@ module ahead {
   /// Those whose answer is the one the home agreed on; the others' was made
   /// up.
   const Owed: Set[str]
+  /// The requests whose calls draw a random value.
+  const Draws: Set[str]
   /// The most a count gets to.
   const Most: int
 
@@ -84,8 +95,9 @@ module ahead {
   type Decision = Undecided | Commit | Abort
 
   /// What a coordinator says the call read (`Claim`): the count of each
-  /// shard, and whether it names every shard as touched.
-  type Claim = { a: int, b: int, every: bool }
+  /// shard, and whether it names every shard as touched; and the value it
+  /// drew, if it did.
+  type Claim = { a: int, b: int, every: bool, value: int }
 
   /// Where a call stands on a shard (`Standing`): whether its part is
   /// prepared and undecided, for which claim, and how it was decided.
@@ -95,11 +107,18 @@ module ahead {
   type Shown = { call: str, shard: str, standing: Standing }
 
   /// How a request came to be run: what its call replied, the count it took
-  /// from, or `Alone` for one that ran on the home alone.
-  type Run = { request: str, reply: int }
+  /// from, or `Alone` for one that ran on the home alone, or `Failed`; and the
+  /// value it drew.
+  type Run = { request: str, reply: int, value: int }
 
   pure val Alone: int = -1
-  pure val Nothing: Claim = { a: 0, b: 0, every: false }
+  pure val Failed: int = -2
+  /// What a call draws: nothing, a value that it does what it does with, or one
+  /// that the app fails with.
+  pure val Undrawn: int = 0
+  pure val Good: int = 1
+  pure val Bad: int = 2
+  pure val Nothing: Claim = { a: 0, b: 0, every: false, value: Undrawn }
   pure val Unknown: Standing = { locked: false, claim: Nothing, decided: Undecided }
 
   /// The count of `s` that `claim` tells: none is the home's.
@@ -109,10 +128,13 @@ module ahead {
   /// What the call leaves on `s`, as a shard finds by running it on what
   /// `claim` tells.
   pure def ran(claim: Claim, s: str): int =
-    if (claim.a == 0) claimed(claim, s)
+    if (claim.a == 0 or claim.value == Bad) claimed(claim, s)
     else if (s == Primary) claim.a - 1
     else if (s == Other) claim.b + 1
     else 0
+
+  /// What the call replies.
+  pure def replied(claim: Claim): int = if (claim.value == Bad) Failed else claim.a
 
   // ------------------------------------------------------------------
   // State
@@ -133,6 +155,10 @@ module ahead {
   /// The requests the home took, each with the reply it keeps (`Received`),
   /// and the answers it awaits no longer.
   var taken: str -> int
+  /// The value the home gave each request that it keeps until it ran.
+  var given: str -> int
+  /// A ghost: every value a request was ever given.
+  var drawn: Set[{ request: str, value: int }]
   /// How many times the home was left what each call asks for.
   var asked: str -> int
   /// A ghost: every run of a request that committed.
@@ -154,9 +180,18 @@ module ahead {
   /// the home agreed on.
   def isOwed(c: str): bool = not(Answers.contains(c)) or Owed.contains(c)
 
+  /// Whether `c` draws a random value.
+  def isDrawing(c: str): bool = Draws.contains(Asks.get(c))
+
+  /// Whether the home may run `c` with `value`: the one it gave its request,
+  /// or none if it draws none.
+  def isGiven(c: str, value: int): bool =
+    if (isDrawing(c)) given.keys().contains(Asks.get(c)) and given.get(Asks.get(c)) == value
+    else value == Undrawn
+
   /// `grounds::heard`: whether a shard other than the home may prepare its
   /// part of `c` for `claim`, on what some proof shows.
-  def isHeard(c: str, claim: Claim): bool = not(Answers.contains(c)) or shown.exists(h => and {
+  def isHeard(c: str, claim: Claim): bool = claim.value == Undrawn and not(Answers.contains(c)) or shown.exists(h => and {
     h.call == c,
     h.shard == Home,
     h.standing.locked,
@@ -181,6 +216,7 @@ module ahead {
     val bears = claimed(claim, s) == counts.get(s)
     val untaken = s != Home or isUntaken(c)
     val brought = if (s == Home) isOwed(c) else isHeard(c, claim)
+    val chance = s != Home or isGiven(c, claim.value)
     all {
       standings.get((c, s)) == Unknown,
       whole,
@@ -188,12 +224,15 @@ module ahead {
       s == Home or not(isLocked(s)),
       untaken,
       brought,
+      chance,
       stands(c, s, { locked: true, claim: claim, decided: Undecided }),
       counts' = counts,
       serial' = serial,
       forged' = forged,
       added' = added,
       taken' = taken,
+      given' = given,
+      drawn' = drawn,
       asked' = asked,
       runs' = runs,
       again' = again,
@@ -226,7 +265,8 @@ module ahead {
     val held = standings.get((c, s))
     val commits = d == Commit
     val whole = commits and s == Primary
-    val now = { a: serial.get(Primary), b: serial.get(Other), every: held.claim.every }
+    val now = { ...held.claim, a: serial.get(Primary), b: serial.get(Other) }
+    val takes = commits and s == Home
     all {
       held.locked,
       grounded(c, s, d),
@@ -235,9 +275,13 @@ module ahead {
       serial' = if (whole) Shards.mapBy(o => ran(now, o)) else serial,
       forged' = if (whole and held.claim != now) forged.union(Set(c)) else forged,
       added' = added,
-      taken' = if (commits and s == Home) taken.put(Asks.get(c), held.claim.a) else taken,
-      asked' = if (commits and s == Home) asked.setBy(c, n => n + 1) else asked,
-      runs' = if (whole) runs.union(Set({ request: Asks.get(c), reply: held.claim.a })) else runs,
+      taken' = if (takes) taken.put(Asks.get(c), replied(held.claim)) else taken,
+      given' = if (takes) given.keys().exclude(Set(Asks.get(c))).mapBy(r => given.get(r)) else given,
+      drawn' = drawn,
+      asked' = if (takes and held.claim.value != Bad) asked.setBy(c, n => n + 1) else asked,
+      runs' = if (whole) runs.union(Set({
+        request: Asks.get(c), reply: replied(held.claim), value: held.claim.value
+      })) else runs,
       again' = (again or (whole and runs.exists(o => o.request == Asks.get(c)))),
     }
   }
@@ -251,17 +295,44 @@ module ahead {
     forged' = forged,
     added' = added,
     taken' = taken,
+    given' = given,
+    drawn' = drawn,
     asked' = asked,
     runs' = runs,
     again' = again,
   }
 
-  /// The home takes the request of `c` by a call that runs on it alone.
-  action takeAlone(c: str): bool = all {
+  /// The home gives the request of `c` a value, as the height it has its place
+  /// in opens one, and keeps both until the request ran.
+  action give(c: str, value: int): bool = all {
+    isDrawing(c),
     isUntaken(c),
     isOwed(c),
+    not(given.keys().contains(Asks.get(c))),
+    given' = given.put(Asks.get(c), value),
+    drawn' = drawn.union(Set({ request: Asks.get(c), value: value })),
+    standings' = standings,
+    shown' = shown,
+    counts' = counts,
+    serial' = serial,
+    forged' = forged,
+    added' = added,
+    taken' = taken,
+    asked' = asked,
+    runs' = runs,
+    again' = again,
+  }
+
+  /// The home takes the request of `c` by a call that runs on it alone, and
+  /// draws `value`.
+  action takeAlone(c: str, value: int): bool = all {
+    isUntaken(c),
+    isOwed(c),
+    isGiven(c, value),
     taken' = taken.put(Asks.get(c), Alone),
-    runs' = runs.union(Set({ request: Asks.get(c), reply: Alone })),
+    given' = given.keys().exclude(Set(Asks.get(c))).mapBy(r => given.get(r)),
+    drawn' = drawn,
+    runs' = runs.union(Set({ request: Asks.get(c), reply: Alone, value: value })),
     asked' = asked,
     again' = (again or runs.exists(o => o.request == Asks.get(c))),
     standings' = standings,
@@ -283,6 +354,8 @@ module ahead {
     shown' = shown,
     forged' = forged,
     taken' = taken,
+    given' = given,
+    drawn' = drawn,
     asked' = asked,
     runs' = runs,
     again' = again,
@@ -296,6 +369,8 @@ module ahead {
     shown' = Set(),
     forged' = Set(),
     taken' = Map(),
+    given' = Map(),
+    drawn' = Set(),
     asked' = Calls.mapBy(_ => 0),
     runs' = Set(),
     again' = false,
@@ -308,28 +383,56 @@ module ahead {
     nondet b = 0.to(Most).oneOf()
     nondet right = Set(Set(), Set(Primary), Set(Other)).oneOf()
     nondet every = Set(true, false).oneOf()
+    nondet value = Set(Undrawn, Good, Bad).oneOf()
     prepare(c, s, {
       a: if (right.contains(Primary)) counts.get(Primary) else a,
       b: if (right.contains(Other)) counts.get(Other) else b,
       every: every,
+      value: value,
     })
+  }
+
+  /// Who makes `c` goes on with it as they ought to: it is prepared for
+  /// `honest` on the home first, as a claim of a value is to be shown, then
+  /// elsewhere, and then committed.
+  action goesOn(c: str, honest: Claim): bool = {
+    val unknown = Shards.filter(s => standings.get((c, s)) == Unknown)
+    val due = if (unknown.contains(Home)) Set(Home) else unknown
+    any {
+      {
+        nondet s = due.oneOf()
+        prepare(c, s, honest)
+      },
+      {
+        nondet s = Shards.filter(o => standings.get((c, o)).locked).oneOf()
+        decide(c, s, Commit)
+      },
+    }
   }
 
   action step: bool = {
     nondet c = Calls.oneOf()
     nondet s = Shards.oneOf()
-    // The honest claim is there twice, for calls to commit more often.
-    val honest = { a: counts.get(Primary), b: counts.get(Other), every: true }
+    // What is honest is there more often, for calls to commit more often.
+    val request = Asks.get(c)
+    val value = if (given.keys().contains(request)) given.get(request) else Undrawn
+    val honest = { a: counts.get(Primary), b: counts.get(Other), every: true, value: value }
     any {
       prepare(c, s, honest),
-      prepare(c, s, honest),
+      goesOn(c, honest),
+      goesOn(c, honest),
+      goesOn(c, honest),
       all { standings.get((c, s)) == Unknown, claims(c, s) },
       {
         nondet d = Set(Commit, Abort).oneOf()
         decide(c, s, d)
       },
       abortUnprepared(c),
-      takeAlone(c),
+      takeAlone(c, value),
+      {
+        nondet drawing = Set(Good, Bad).oneOf()
+        give(c, drawing)
+      },
       {
         nondet count = Counted.oneOf()
         add(count)
@@ -374,7 +477,7 @@ module ahead {
   /// The home answers a request sent again with what its one run replied,
   /// unless it has yet to hear that the call it holds the part of committed.
   val answered: bool = and {
-    taken.keys().forall(r => runs.contains({ request: r, reply: taken.get(r) })),
+    taken.keys().forall(r => runs.exists(o => o.request == r and o.reply == taken.get(r))),
     runs.forall(o => or {
       taken.keys().contains(o.request),
       Calls.exists(c => and {
@@ -389,7 +492,8 @@ module ahead {
   /// home has yet to hear of it, and never if it does not.
   val asksOnce: bool = Calls.forall(c => {
     val committed = standings.get((c, Primary)).decided == Commit
-    if (asked.get(c) == 0) not(committed) or standings.get((c, Home)).locked
+    val failed = standings.get((c, Primary)).claim.value == Bad
+    if (asked.get(c) == 0) not(committed) or failed or standings.get((c, Home)).locked
     else committed and asked.get(c) == 1
   })
 
@@ -400,8 +504,26 @@ module ahead {
     claim == Nothing or (Owed.contains(c) and isHeard(c, claim))
   }))
 
+  /// A request that draws runs with the one value that it was given, whoever
+  /// runs it and however often they try.
+  val unchosen: bool = and {
+    drawn.forall(one => drawn.forall(other => one.request == other.request implies one == other)),
+    runs.forall(o => if (Draws.contains(o.request))
+      drawn.contains({ request: o.request, value: o.value }) else o.value == Undrawn),
+  }
+
+  /// Once a request has its value, the home has it run, whatever becomes of
+  /// the calls that deliver it: nobody backs out of a value they do not like.
+  //= docs/apps.md#draw-random-values
+  //# Whoever asked sees the value then, but cannot get another for the call, or
+  //# stop it: if they do not go on, the members of that shard run it.
+  val kept: bool = drawn.forall(d => or {
+    given.keys().contains(d.request),
+    runs.exists(o => o.request == d.request),
+  })
+
   val safety: bool = and {
-    genuine, conserved, whole, atomic, once, answered, asksOnce, unmoved,
+    genuine, conserved, whole, atomic, once, answered, asksOnce, unmoved, unchosen, kept,
   }
 
   // Witnesses: a simulation finds a state where each is false.
@@ -414,16 +536,18 @@ module ahead {
   val noneTaken: bool = not(taken.keys().exists(r => taken.get(r) != Alone))
   val noneAsked: bool = not(Calls.exists(c => asked.get(c) > 0))
   val noneAnswered: bool = not(Answers.exists(c => standings.get((c, Other)).decided == Commit))
+  val noneDrew: bool = not(runs.exists(o => o.value != Undrawn and o.reply != Alone))
+  val noneFailed: bool = not(runs.exists(o => o.reply == Failed))
 }
 
 /// Two calls at a time, of two requests.
 module c2 {
   import ahead(
     Calls = Set("c", "d"), Asks = Map("c" -> "q", "d" -> "r"),
-    Answers = Set(), Owed = Set(), Most = 3
+    Answers = Set(), Owed = Set(), Draws = Set(), Most = 3
   ).*
 
-  pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true }
+  pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true, value: Undrawn }
 
   /// An honest claim commits on both shards, each writing what it found.
   run anHonestClaimCommitsTest =
@@ -492,10 +616,10 @@ module c2 {
 module r2 {
   import ahead(
     Calls = Set("c", "d"), Asks = Map("c" -> "r", "d" -> "r"),
-    Answers = Set(), Owed = Set(), Most = 3
+    Answers = Set(), Owed = Set(), Draws = Set(), Most = 3
   ).*
 
-  pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true }
+  pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true, value: Undrawn }
 
   /// The first call, committed at the primary and the home.
   run ranOnce =
@@ -515,11 +639,11 @@ module r2 {
       .fail()
 
   /// Nor does the home run it alone, as when its keys came together.
-  run aRequestThatRanAcrossDoesNotRunAloneTest = ranOnce.then(takeAlone("d")).fail()
+  run aRequestThatRanAcrossDoesNotRunAloneTest = ranOnce.then(takeAlone("d", Undrawn)).fail()
 
   /// Nor across, once it ran alone.
   run aRequestThatRanAloneDoesNotRunAcrossTest =
-    init.then(takeAlone("c")).then(prepare("d", "H", reads(1, 1))).fail()
+    init.then(takeAlone("c", Undrawn)).then(prepare("d", "H", reads(1, 1))).fail()
 
   /// While one call that delivers it is prepared, another waits: it may yet
   /// commit.
@@ -551,10 +675,10 @@ module r2 {
 module a2 {
   import ahead(
     Calls = Set("c", "d"), Asks = Map("c" -> "r", "d" -> "r"),
-    Answers = Set("c", "d"), Owed = Set("c"), Most = 3
+    Answers = Set("c", "d"), Owed = Set("c"), Draws = Set(), Most = 3
   ).*
 
-  pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true }
+  pure def reads(a: int, b: int): Claim = { a: a, b: b, every: true, value: Undrawn }
 
   /// The home prepares first, and the others once shown that it did.
   run anAnswerIsHandedOnAcrossShardsTest =
@@ -572,7 +696,7 @@ module a2 {
 
   /// An answer someone made up is not run, across shards or alone.
   run aHomePreparesNoAnswerMadeUpTest = init.then(prepare("d", "H", reads(1, 1))).fail()
-  run aHomeRunsNoAnswerMadeUpTest = init.then(takeAlone("d")).fail()
+  run aHomeRunsNoAnswerMadeUpTest = init.then(takeAlone("d", Undrawn)).fail()
 
   /// No shard takes the coordinator's word that the home prepared.
   run aShardPreparesNoAnswerUnheardTest = init.then(prepare("c", "A", reads(1, 1))).fail()
@@ -583,4 +707,61 @@ module a2 {
       .then(prepare("c", "H", reads(1, 1)))
       .then(prepare("c", "A", reads(1, 0)))
       .fail()
+}
+
+/// Two calls that deliver the same request, which draws a random value.
+module d2 {
+  import ahead(
+    Calls = Set("c", "d"), Asks = Map("c" -> "r", "d" -> "r"),
+    Answers = Set(), Owed = Set(), Draws = Set("r"), Most = 3
+  ).*
+
+  pure def drew(a: int, b: int, value: int): Claim = { a: a, b: b, every: true, value: value }
+
+  /// The home prepares first, and the others once shown that it did.
+  run aCallRunsWithTheValueItWasGivenTest =
+    init
+      .then(give("c", Good))
+      .then(prepare("c", "H", drew(1, 1, Good)))
+      .then(prepare("c", "A", drew(1, 1, Good)))
+      .then(prepare("c", "B", drew(1, 1, Good)))
+      .then(decide("c", "A", Commit))
+      .then(all { assert(safety), decide("c", "B", Commit) })
+      .then(all { assert(safety), decide("c", "H", Commit) })
+      .then(all {
+        assert(counts == Map("A" -> 0, "B" -> 2, "H" -> 0)),
+        assert(given == Map() and taken == Map("r" -> 1)),
+        assert(safety),
+        give("d", Bad).fail(),
+      })
+
+  /// A request gets its value from the home, and no other.
+  run aCallThatDrawsNeedsItsValueTest = init.then(prepare("c", "H", drew(1, 1, Good))).fail()
+  run nobodyChoosesAnotherValueTest =
+    init.then(give("c", Bad)).then(prepare("c", "H", drew(1, 1, Good))).fail()
+  run nobodyDrawsAgainTest = init.then(give("c", Bad)).then(give("d", Good)).fail()
+
+  /// No shard takes a coordinator's word for the value.
+  run aShardPreparesNoValueUnheardTest =
+    init.then(give("c", Good)).then(prepare("c", "A", drew(1, 1, Good))).fail()
+
+  /// Whoever asked aborts as they see the value: another call runs the request
+  /// with it all the same.
+  run anotherGoesOnWithTheValueTest =
+    init
+      .then(give("c", Bad))
+      .then(prepare("c", "H", drew(1, 1, Bad)))
+      .then(abortUnprepared("c"))
+      .then(decide("c", "H", Abort))
+      .then(all { assert(safety), prepare("d", "H", drew(1, 1, Bad)) })
+      .then(prepare("d", "A", drew(1, 1, Bad)))
+      .then(prepare("d", "B", drew(1, 1, Bad)))
+      .then(decide("d", "A", Commit))
+      .then(all { assert(safety), decide("d", "H", Commit) })
+      .then(all {
+        // It failed, once and for all, and wrote nothing.
+        assert(taken == Map("r" -> Failed) and counts.get("A") == 1 and asked.get("d") == 0),
+        assert(safety and not(noneFailed)),
+        decide("d", "B", Commit),
+      })
 }
