@@ -91,3 +91,6 @@ archive that another version wrote, unless the two go together in this way. An a
 program](backup.md#restore-what-another-release-wrote) that does read it. Before 0.1.0 there is no
 way to take data from one trial version to the next: start the new version on an empty directory,
 with an archive of its own.
+
+From 0.1.0 on, [try a new release on the archive](backup.md#try-a-new-release-on-the-archive) before
+you update the nodes.

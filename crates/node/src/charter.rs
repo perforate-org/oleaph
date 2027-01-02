@@ -5,8 +5,8 @@
 //! those of the shards its splits make, or its committee founds beside it. Later the committee changes by
 //! [proposals](proposal), and its terms by [amendments](amendment). The
 //! registry learns of both by [registrations](registration). What a cluster
-//! left founds a new one by a [restore], and a shard starts anew from its own
-//! past by a [rewind].
+//! left founds a new one by a [restore](past::restore), and a shard starts anew
+//! from its own past by a [rewind](past::rewind).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -30,16 +30,14 @@ use crate::NodeError;
 
 pub mod amendment;
 pub mod bodies;
-pub mod chronicle;
 pub mod directory;
 pub mod founding;
 pub mod lineage;
 mod memory;
+pub mod past;
 pub mod proposal;
 pub mod registration;
 pub(crate) mod registries;
-pub mod restore;
-pub mod rewind;
 pub mod votes;
 
 /// This node's replicas of BFT shards, by shard.

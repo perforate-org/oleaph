@@ -65,7 +65,7 @@ mod image;
 mod imprint;
 mod nursery;
 mod staging;
-mod steps;
+pub(crate) mod steps;
 mod upkeep;
 
 /// What a replica's state holds besides its keys: how far it holds the
@@ -175,6 +175,11 @@ impl Held {
     /// the last one applied.
     fn base(&self) -> Base {
         Base::new(Position::new(self.applied, self.term), self.change.clone())
+    }
+
+    /// What the entries it applied did, in short.
+    pub(crate) const fn footprint(&self) -> Footprint {
+        self.footprint
     }
 
     /// How far the state holds the log, and what goes on from there.

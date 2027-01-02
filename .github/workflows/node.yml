@@ -30,10 +30,37 @@ jobs:
     with:
       quick: ${{ github.event_name == 'pull_request' }}
 
+  # What this version's nodes do, for later ones to play again (ci.yml).
+  recordings:
+    name: what its nodes do
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: cargo-nextest
+      - run: |
+          .github/recordings.sh record "$RUNNER_TEMP/recordings"
+          .github/recordings.sh play "$RUNNER_TEMP/recordings"
+          tar --zstd -cf "$RUNNER_TEMP/recordings.tar.zst" -C "$RUNNER_TEMP/recordings" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recordings
+          path: ${{ runner.temp }}/recordings.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
   draft:
     name: draft a release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: node
+    needs: [node, recordings]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -47,6 +74,9 @@ jobs:
           pattern: node-*
           path: archives
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: recordings
       - name: The tag names the version that is packed
         working-directory: archives
         run: |
@@ -76,4 +106,4 @@ jobs:
           kind=()
           case "$version" in *-*) kind=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${kind[@]}" \
-            --title "Oleaph DB $version" --notes "" archives/*
+            --title "Oleaph DB $version" --notes "" archives/* recordings.tar.zst

@@ -78,6 +78,14 @@ target = "docs/backup.md#restore-what-another-release-wrote"
 quote = "A program that no node runs any more stays as long as the moments do. The last one always stays."
 
 [[spec]]
+target = "docs/backup.md#try-a-new-release-on-the-archive"
+quote = "What comes of its shards has to be what their committee signed."
+
+[[spec]]
+target = "docs/backup.md#try-a-new-release-on-the-archive"
+quote = "It ends with an error that names the first step that differs."
+
+[[spec]]
 target = "docs/backup.md#restore-a-bft-space"
 quote = "A restore starts a new space."
 

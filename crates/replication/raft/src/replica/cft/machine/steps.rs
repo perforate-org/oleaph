@@ -26,7 +26,7 @@ const COURSE: u8 = 5;
 /// order in which a medium tells of it. What an entry wrote under a key it
 /// tells once.
 #[derive(Debug, Default)]
-pub(super) struct Steps {
+pub(crate) struct Steps {
     sum: u128,
     /// What is being taken in.
     step: Vec<u8>,
@@ -34,12 +34,12 @@ pub(super) struct Steps {
 
 impl Steps {
     /// The next entry begins.
-    pub(super) const fn begin(&mut self) {
+    pub(crate) const fn begin(&mut self) {
         self.sum = 0;
     }
 
     /// Takes in `noted`, if all replicas do as much.
-    pub(super) fn noted(&mut self, noted: Noted<'_>) {
+    pub(crate) fn noted(&mut self, noted: Noted<'_>) {
         self.step.clear();
         let step = &mut self.step;
         match noted {
@@ -86,7 +86,7 @@ impl Steps {
     }
 
     /// Takes in that the shard is on `course`.
-    pub(super) fn took(&mut self, course: Course) {
+    pub(crate) fn took(&mut self, course: Course) {
         self.step.clear();
         self.step.push(COURSE);
         course.encode(&mut self.step);
@@ -95,14 +95,14 @@ impl Steps {
 
     /// The footprint once the entry at `index`, before which it was `before`,
     /// did all this.
-    pub(super) fn after(&self, before: Footprint, index: Index) -> Footprint {
+    pub(crate) fn after(&self, before: Footprint, index: Index) -> Footprint {
         mixed(before, index.get(), self.sum)
     }
 }
 
 /// That of the first state of the shard `right`, which one whose footprint was
 /// `before` splits off at `index`.
-pub(super) fn split_off(before: Footprint, index: Index, right: ShardId) -> Footprint {
+pub(crate) fn split_off(before: Footprint, index: Index, right: ShardId) -> Footprint {
     mixed(before, index.get(), u128::from(right.get()))
 }
 

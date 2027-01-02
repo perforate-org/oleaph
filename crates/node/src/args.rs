@@ -12,6 +12,7 @@
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
 //! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
 //! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
+//! oleaph replay <archive> [--charter <charter>]... [--each] [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph rewind <archive>... --charter <charter> [--shard <id>] --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
@@ -444,6 +445,10 @@
 //!
 //! A member of a BFT shard's committee archives what the committee decided
 //! too, for itself: no other member need archive, or be believed.
+//! `oleaph replay` plays all that an archive holds again, and says whether this
+//! release does with it what the one that wrote it did; `--each` says what each
+//! entry came to.
+//!
 //! `oleaph rewind` checks such an archive against the shard's `--charter`,
 //! writes the shard's state at the moment into the directory `--to` names,
 //! and prints the `restored` line that has a new charter start from it
@@ -474,6 +479,8 @@ use oleaph_storage::{End, Keeping, Medium, Span};
 use crate::args::archival::moment::Moment;
 use crate::args::archival::program::Fetching;
 use crate::args::archival::recovery::{Making, Recovering};
+use crate::args::archival::replay::Replaying;
+use crate::args::archival::rewinding::Rewinding;
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::keeping::forwarding::Forwarding;
@@ -554,6 +561,8 @@ pub enum Invocation {
     Recover(Recovering),
     /// Seal the archive at a place with the first of its keys alone.
     Reseal(Place),
+    /// Play all that an archive holds again, and compare.
+    Replay(Replaying),
     /// Write a BFT shard's state at a moment, from what a member archived,
     /// for a new charter to start from.
     Rewind(Rewinding),
@@ -608,48 +617,6 @@ pub enum Invocation {
     Prune(Pruning),
     /// Run a resident program whose state a space of a cluster keeps.
     Daemon(Resident),
-}
-
-/// How a BFT shard is taken back to a moment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rewinding {
-    from: Vec<Place>,
-    charter: PathBuf,
-    shard: Option<ShardId>,
-    at: Moment,
-    to: PathBuf,
-}
-
-impl Rewinding {
-    /// The archives: one at least.
-    #[must_use]
-    pub fn from(&self) -> &[Place] {
-        &self.from
-    }
-
-    /// The charter of the shard.
-    #[must_use]
-    pub fn charter(&self) -> &Path {
-        &self.charter
-    }
-
-    /// The shard, if it is another than the charter's.
-    #[must_use]
-    pub const fn shard(&self) -> Option<ShardId> {
-        self.shard
-    }
-
-    /// The moment.
-    #[must_use]
-    pub const fn at(&self) -> Moment {
-        self.at
-    }
-
-    /// The directory the state goes to.
-    #[must_use]
-    pub fn to(&self) -> &Path {
-        &self.to
-    }
 }
 
 /// How a client joins a cluster: who it is, where it first asks, and the
@@ -1352,7 +1319,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
                 Err(UsageError::Without("reseal", "--archive-seal"))
             }
         },
-        Some("rewind") => rewind(args).map(Invocation::Rewind),
+        Some("replay") => Replaying::parse(args).map(Invocation::Replay),
+        Some("rewind") => Rewinding::parse(args).map(Invocation::Rewind),
         Some("console") => Inviting::parse(args).map(Invocation::Console),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("search") => {
@@ -1495,39 +1463,6 @@ fn alone(
         opening.note(&option, |of| args.next().ok_or(UsageError::Missing(of)))?;
     }
     Place::of(command, place, &opening)
-}
-
-/// What `oleaph rewind` is to do.
-fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
-    let mut from = Vec::new();
-    let mut opening = Opening::default();
-    let (mut charter, mut shard, mut at, mut to) = (None, None, None, None);
-    while let Some(option) = args.next() {
-        let mut value = |of| args.next().ok_or(UsageError::Missing(of));
-        match option.as_str() {
-            "--archive-keys" | "--archive-seal" => opening.note(&option, value)?,
-            "--charter" => charter = Some(value("--charter")?.into()),
-            "--shard" => {
-                let id = |id: &str| id.parse().ok().map(ShardId::new);
-                shard = Some(read("--shard", &value("--shard")?, id)?);
-            }
-            "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
-            "--to" => to = Some(value("--to")?.into()),
-            _ if !option.starts_with("--") => from.push(option),
-            _ => return Err(UsageError::Option(option)),
-        }
-    }
-    if from.is_empty() {
-        return Err(UsageError::Missing("archive"));
-    }
-    let place = |name| Place::of("archive", name, &opening);
-    Ok(Rewinding {
-        from: from.into_iter().map(place).collect::<Result<_, _>>()?,
-        charter: charter.ok_or(UsageError::Missing("--charter"))?,
-        shard,
-        at: at.ok_or(UsageError::Missing("--at"))?,
-        to: to.ok_or(UsageError::Missing("--to"))?,
-    })
 }
 
 /// The archive a node starts from as `start` says, if any.

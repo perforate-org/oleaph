@@ -120,7 +120,7 @@ pub use command::two_phase::{
     OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
 };
 pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
-pub use command::{Command, Encoded};
+pub use command::{Command, Encoded, Kind as CommandKind};
 pub use db::draft::{Draft, Finished, KeyValue};
 pub use db::{Db, Options, Txn};
 pub use error::{Error, Result, SnapshotDamage};

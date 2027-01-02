@@ -6,6 +6,11 @@ machine (`try-archive.sh`). It runs by hand, on pull requests that change how
 this is done, and on tags `node-v<version>`. The version is the workspace's, in
 `Cargo.toml`.
 
+A tag also records what the nodes of the tests do (`.github/recordings.sh`) and
+adds it to the draft as `recordings.tar.zst`. From then on CI has every change
+play the recordings of the last release again, unless that was a trial version:
+each entry has to come to the same. So leave the file in the draft.
+
 Nothing has been released. A tag only drafts a release, which nobody but the
 maintainers sees until one of them publishes it.
 

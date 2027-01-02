@@ -242,9 +242,9 @@ use crate::args::{addr, key};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::directory::Asking;
+use crate::charter::past::restore::Unrestored;
 use crate::charter::proposal::{self, Proposal};
 use crate::charter::registries::{listening, register, registry, replacements, turns, vouch};
-use crate::charter::restore::Unrestored;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
 use crate::chores::balance::fare::Witness;
@@ -262,6 +262,7 @@ use oleaph_join::Anchors;
 
 pub use crate::charter::Committees;
 
+pub mod commands;
 mod elsewhere;
 mod gather;
 mod holding;

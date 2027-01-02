@@ -10,7 +10,7 @@ use oleaph_net::{Quic, Store};
 use oleaph_raft::{Backup, NodeId};
 use oleaph_shard::{ShardId, ShardMap, SpaceId};
 
-use crate::charter::restore::{self, Unrestored};
+use crate::charter::past::restore::{self, Unrestored};
 
 /// Why no backup holds the whole cluster.
 #[derive(Debug, thiserror::Error)]

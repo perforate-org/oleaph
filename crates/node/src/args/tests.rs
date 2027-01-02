@@ -2,6 +2,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::args::archival::replay::Telling;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::project::deploying::{Deploying, Going, OlderGo, Way};
@@ -1472,6 +1473,9 @@ fn a_recovery_key_is_made_and_used() {
             UsageError::Without("--sha256", "--to"),
         ),
         ("program a x", UsageError::Option("x".to_owned())),
+        ("replay", UsageError::Missing("replay")),
+        ("replay a --charter", UsageError::Missing("--charter")),
+        ("replay a x", UsageError::Option("x".to_owned())),
         ("recover", UsageError::Missing("recover")),
         ("recover a --to s", UsageError::Missing("--recovery")),
         ("recover a --recovery r", UsageError::Missing("--to")),
@@ -1802,4 +1806,18 @@ fn a_repository_is_linked_as_the_line_says() {
     for bad in ["--repository octocat", "--branch a*", "--to db"] {
         assert!(parse(args(&format!("link site {bad}"))).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn an_archive_is_played_again_with_the_charters_of_its_shards() {
+    let parsed = |given: &str| match parse(args(given)) {
+        Ok(Invocation::Replay(replaying)) => replaying,
+        other => panic!("{given}: {other:?}"),
+    };
+    let plain = parsed("replay a");
+    assert!(plain.charters().is_empty(), "it has none");
+    assert_eq!(plain.telling(), Telling::Shards);
+    let each = parsed("replay https://h/b/c --archive-keys k --charter x --each --charter y");
+    assert_eq!(each.charters(), ["x", "y"].map(PathBuf::from));
+    assert_eq!(each.telling(), Telling::Each);
 }

@@ -248,7 +248,7 @@ below are covered so far.
 | --- | --- |
 | A node with `--archive` sends what was committed to an archive every ten seconds, or sooner under many writes. | Test: [`a_round_comes_every_ten_seconds_or_once_much_waits`](../crates/node/src/chores/archive.rs) |
 | you can start a new cluster as things were at any moment it covers | Model: [`restores`](../specs/snapshot/snapshot.qnt); Test: [`an_archive_restores_as_a_new_cluster_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
-| It goes back seven days, or as many as `--archive-days <n>` says. | Test: [`an_archive_is_looked_at_alone`](../crates/node/src/args/tests.rs); Test: [`a_trim_leaves_what_the_moments_kept_need`](../crates/node/src/charter/chronicle.rs) |
+| It goes back seven days, or as many as `--archive-days <n>` says. | Test: [`an_archive_is_looked_at_alone`](../crates/node/src/args/tests.rs); Test: [`a_trim_leaves_what_the_moments_kept_need`](../crates/node/src/charter/past/chronicle.rs) |
 | Older files are removed every hour. | Test: [`old_files_are_removed_every_hour`](../crates/node/src/chores/archive.rs) |
 | Whoever keeps the archive cannot read it, and changes show when it is checked or restored. | Test: [`a_file_that_was_changed_moved_or_never_sealed_is_damaged`](../crates/node/src/args/archival/sealed.rs); Test: [`whoever_keeps_the_files_sees_neither_what_they_hold_nor_its_hash`](../crates/node/src/args/archival/sealed.rs) |
 | **Without the key file the archive cannot be restored, ever.** | Test: [`a_sealed_archive_restores_with_its_key_alone_even_once_lost`](../crates/node/tests/console/archive.rs) |
@@ -265,6 +265,8 @@ below are covered so far.
 | nodes put the program that they run into the archive as well | Test: [`a_node_notes_every_hour_which_program_it_runs`](../crates/node/src/chores/archive/program.rs) |
 | Every release takes programs out, whichever put them there. | Test: [`a_program_comes_out_of_the_archive_that_another_release_wrote`](../crates/node/src/args/archival/program.rs) |
 | A program that no node runs any more stays as long as the moments do. The last one always stays. | Test: [`a_program_goes_once_it_was_not_used_for_long_unless_none_was_later`](../crates/disk/program/src/tests.rs) |
+| What comes of its shards has to be what their committee signed. | Test: [`a_bft_space_that_ran_an_app_goes_back_to_a_moment`](../crates/node/tests/console/archive.rs) |
+| It ends with an error that names the first step that differs. | Test: [`the_first_entry_that_comes_to_something_else_is_told`](../crates/node/src/charter/past/replay/tests.rs) |
 | A restore starts a new space. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It is checked against the old charter, so nobody has to trust another member. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It should be the same for all. | Test: [`every_member_of_a_committee_goes_back_to_the_same_state`](../crates/node/tests/console/archive.rs) |

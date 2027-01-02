@@ -82,6 +82,7 @@ mod format;
 pub(crate) mod held;
 pub(crate) mod last;
 pub(crate) mod library;
+pub(crate) mod trace;
 pub(crate) mod trim;
 
 const LOG: &str = "log";

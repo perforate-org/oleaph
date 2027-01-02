@@ -1,6 +1,6 @@
 //! `oleaph`: run a replica, make a node key, run a client, serve Redis clients, or run a resident program. See [`oleaph_node::args`].
 
-use std::io::{self, Write as _};
+use std::io::{self, BufWriter, Write as _};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -79,13 +79,22 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             format!("{key}\n{}", key.principal())
         }
         Invocation::OperatorSign(path, statement) => oleaph_node::operator_sign(&path, &statement)?,
-        Invocation::Archive(place) => oleaph_node::charter::restore::covered(place.read()?)?,
+        Invocation::Archive(place) => oleaph_node::charter::past::restore::covered(place.read()?)?,
         Invocation::Program(fetching) => fetching.fetch()?,
         Invocation::Seal(path) => args::archival::key::add(&path)?,
         Invocation::Recovery(making) => making.make()?,
         Invocation::Recover(recovering) => recovering.recover()?,
         Invocation::Reseal(place) => place.reseal()?.to_string(),
-        Invocation::Rewind(rewinding) => oleaph_node::charter::rewind::rewind(&rewinding).await?,
+        Invocation::Replay(replaying) => {
+            let mut out = BufWriter::new(io::stdout().lock());
+            let replayed = oleaph_node::charter::past::replay::replay(&replaying, &mut out);
+            out.flush()?;
+            replayed?;
+            return Ok(None);
+        }
+        Invocation::Rewind(rewinding) => {
+            oleaph_node::charter::past::rewind::rewind(&rewinding).await?
+        }
         Invocation::Console(inviting) => inviting.invite().await?,
         Invocation::Run(settings) => {
             apart(|| oleaph_node::run(*settings)).await?;

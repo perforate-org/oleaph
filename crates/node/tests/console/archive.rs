@@ -22,6 +22,18 @@ pub(super) fn archived(args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// What `oleaph replay` says of an archive that does what it did, with `args`.
+pub(super) fn replayed(args: &[&str]) -> String {
+    let output = Command::new(OLEAPH)
+        .arg("replay")
+        .args(args)
+        .output()
+        .unwrap();
+    let complaint = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "it plays: {complaint}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
 /// The last moment an archive gives back, which `shown` shows.
 pub(super) fn archived_until(shown: &str) -> &str {
     let (_, until) = shown
@@ -157,6 +169,13 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
         "it goes on"
     );
     assert!(first.quit().is_empty(), "nothing more");
+    let played = replayed(&[archive_arg]);
+    let shards: Vec<_> = played.lines().collect();
+    assert_eq!(shards.len(), 4, "the splits too: {played}");
+    assert!(
+        shards[1].starts_with("s1: ") && shards[1].ends_with("; images compared: 1"),
+        "its new base is as the log has it: {played}"
+    );
 
     let rewind = [
         "--id",
@@ -234,6 +253,10 @@ fn an_archive_plays_the_calls_of_apps_with_the_versions_of_then() {
     let shown = archived(&[archive_arg]);
     let then = archived_until(&shown);
     assert!(first.quit().is_empty(), "nothing more");
+    let each = replayed(&[archive_arg, "--each"]);
+    let of = |kind: &str| each.lines().filter(|line| line.contains(kind)).count();
+    assert_eq!((of(" install "), of(" call ")), (3, 2), "{each}");
+    assert_eq!(each, replayed(&[archive_arg, "--each"]), "the same again");
 
     let restore = ["--restore", archive_arg, "--at", then];
     let (mut second, again) = start("2", &restore, new.path());
@@ -470,8 +493,17 @@ fn every_member_of_a_committee_goes_back_to_the_same_state() {
     }
 }
 
+/// Whether `played`, what a replay says, has as many BFT shards as `shards`,
+/// each of which came to what its committee signed.
+fn held_to_what_was_signed(played: &str, shards: usize) -> bool {
+    let mut bft = played.lines().filter(|line| line.contains(" (bft): "));
+    bft.clone().count() >= shards && bft.all(|line| !line.ends_with("signed states compared: 0"))
+}
+
 /// Whoever takes it back runs again what its apps were asked, and checks that
 /// it comes to what the committee signed.
+//= docs/backup.md#try-a-new-release-on-the-archive
+//# What comes of its shards has to be what their committee signed.
 #[test]
 fn a_bft_space_that_ran_an_app_goes_back_to_a_moment() {
     let (dir, states) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -488,6 +520,8 @@ fn a_bft_space_that_ran_an_app_goes_back_to_a_moment() {
     let then = past(&mut console, &[archive], "");
     let _until = past(&mut console, &[archive], &then);
     assert!(console.quit().is_empty(), "nothing more");
+    let played = replayed(&[archive, "--charter", &charter]);
+    assert!(held_to_what_was_signed(&played, 1), "{played}");
     let shown = rewound(&[archive], &charter, &then, &states.path().join("again"));
     assert!(shown.contains("\nrestored "), "{shown}");
 }
@@ -527,6 +561,9 @@ fn a_bft_space_whose_keys_lie_in_two_shards_starts_again_as_one() {
     }
     let _until = shard_past(&mut console, &[archive], ("s91", &then));
     assert!(console.quit().is_empty(), "nothing more");
+
+    let played = replayed(&[archive, "--charter", charter, "--charter", &registry]);
+    assert!(held_to_what_was_signed(&played, 2), "{played}");
 
     let client_key = key_of(states.path());
     for (shard, at, melon) in [(41, &whole, "green"), (42, &then, "ripe")] {

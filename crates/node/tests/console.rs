@@ -44,6 +44,8 @@ mod ports;
 mod postgres;
 #[path = "console/quorum.rs"]
 mod quorum;
+#[path = "console/doors/recording.rs"]
+mod recording;
 #[path = "console/doors/redis.rs"]
 mod redis;
 #[path = "console/search.rs"]
@@ -53,6 +55,7 @@ mod tenants;
 
 use ledger::{hand_ledger_over, renew_ledger, split_ledger};
 use ports::own_addr;
+use recording::{Recorded, Recording};
 use redis::talk;
 
 const OLEAPH: &str = env!("CARGO_BIN_EXE_oleaph");
@@ -123,6 +126,14 @@ struct Console {
     node: Child,
     stdin: ChildStdin,
     lines: Receiver<String>,
+    recording: Recording,
+}
+
+impl Drop for Console {
+    /// A test that has seen enough leaves its node, which ends with its input.
+    fn drop(&mut self) {
+        self.recording.end(&mut self.stdin);
+    }
 }
 
 impl Console {
@@ -134,9 +145,11 @@ impl Console {
 
     /// The same, where `errors` takes what the node says on stderr.
     fn telling(args: &[&str], dir: &Path, errors: Stdio) -> Self {
+        let recording = Recorded::of(args, dir);
         let mut node = Command::new(OLEAPH)
             .arg("run")
             .args(args)
+            .args(recording.args())
             .arg("--dir")
             .arg(dir)
             .stdin(Stdio::piped())
@@ -147,21 +160,30 @@ impl Console {
         let stdin = node.stdin.take().unwrap();
         let stdout = BufReader::new(node.stdout.take().unwrap());
         let (send, lines) = mpsc::channel();
+        let (recording, heard) = recording.listening();
         // Stops at the end of the output, or once the console is gone.
         drop(std::thread::spawn(move || {
             let _sent: Result<(), _> = stdout
                 .lines()
                 .map_while(Result::ok)
+                .filter(|line| !heard.hears(line))
                 .try_for_each(|line| send.send(line));
         }));
-        let console = Self { node, stdin, lines };
+        let mut console = Self {
+            node,
+            stdin,
+            lines,
+            recording,
+        };
         let banner = console.read(1);
         assert!(banner.starts_with("ready"), "banner: {banner}");
+        console.recording.begin(&mut console.stdin);
         console
     }
 
     /// Sends `line` and reads an answer of `lines` lines.
     fn ask(&mut self, line: &str, lines: usize) -> String {
+        self.recording.step(&mut self.stdin);
         writeln!(self.stdin, "{line}").unwrap();
         self.read(lines)
     }
@@ -185,6 +207,7 @@ impl Console {
     /// Says `quit`, checks that the node stops cleanly, and returns what it
     /// said after.
     fn quit(mut self) -> Vec<String> {
+        self.recording.end(&mut self.stdin);
         writeln!(self.stdin, "quit").unwrap();
         assert!(self.node.wait().unwrap().success(), "quits cleanly");
         self.lines.iter().collect()

@@ -129,6 +129,32 @@ gh attestation verify old-oleaph --repo perforate-org/oleaph
 - A program that no node runs any more stays as long as the moments do. The last one always stays.
 - A node that was built without `--release` does not put its program there, as it is too long.
 
+## Try a new release on the archive
+
+Before you update the nodes, let the new release do again all that is in the archive. It says whether
+each step comes to the same as it did then. The cluster goes on meanwhile, and nothing in the archive
+changes.
+
+```sh
+oleaph replay /backup/oleaph --charter ledger.charter
+```
+
+- Give the charter of every `bft` space. What comes of its shards has to be what their committee
+  signed. What comes of other shards has to be what the archive has of them, which it notes now and
+  then.
+- It ends with an error that names the first step that differs. Then do not update, and
+  [tell us](https://github.com/perforate-org/oleaph/issues).
+- To compare every step, have both releases print what each comes to with `--each`. The two outputs
+  have to be the same:
+
+```sh
+oleaph program /backup/oleaph --to old-oleaph
+diff <(./old-oleaph replay /backup/oleaph --each) <(oleaph replay /backup/oleaph --each)
+```
+
+It takes the memory that the data takes, and about the time that the steps took the processor. If the
+archive is sealed, give `--archive-seal archive.seal`.
+
 ## Restore a bft space
 
 To take back one space that [shares its shard](shared-shards.md#take-a-space-back), its owner needs
