@@ -735,11 +735,11 @@ fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
     assert!(spoilt());
 }
 
-/// Which file `pages` say that page 2 is damaged in, once the last byte of
+/// Which file `pages` say that page 2 is damaged in, once the first byte of
 /// `file` is.
 fn damaged_in(pages: &Pages, file: &Path) -> Option<PathBuf> {
     let mut bytes = std::fs::read(file).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
+    *bytes.first_mut().unwrap() ^= 1;
     std::fs::write(file, bytes).unwrap();
     match pages.read(PageId::new(2)) {
         Err(PagesError::Damaged { path, .. }) => Some(path),
