@@ -62,7 +62,7 @@ impl Fetches for Sending {
         (name, request): (String, &'of Request),
         patience: Duration,
     ) -> Later<'of, Fetched> {
-        if !request.method().only_reads() {
+        if !request.only_reads() {
             self.sent.store(true, Ordering::Relaxed);
         }
         Box::pin(async move {
@@ -139,11 +139,12 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{Outside, Sender};
+    use crate::calls::Models;
 
     /// Whether a call that sent a request by `method` is seen through when it is
     /// dropped as it goes on.
     async fn is_seen_through(method: Method) -> bool {
-        let outside = Outside::new(Sender::new(Duration::from_secs(1)).unwrap());
+        let outside = Outside::new(Sender::new(Models::default()).unwrap());
         let (finish, mut finished) = mpsc::channel(1);
         let (start, mut started) = mpsc::channel(1);
         let call = outside.calling(|sending| async move {

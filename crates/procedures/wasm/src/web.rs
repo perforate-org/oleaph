@@ -32,9 +32,9 @@ use wasmtime::{Engine, ResourceLimiter, Store};
 use wasmtime_wasi::clocks::{
     HostMonotonicClock, HostWallClock, WasiClocksCtxView, WasiClocksView as _,
 };
-use wasmtime_wasi::p2::DynPollable;
 use wasmtime_wasi::p2::bindings::clocks::monotonic_clock;
 use wasmtime_wasi::p2::bindings::random::random;
+use wasmtime_wasi::p2::{DynPollable, subscribe as pollable_of};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 use wasmtime_wasi_http::p2::bindings::http::types::{ErrorCode, Scheme};
@@ -117,7 +117,11 @@ fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     wasmtime_wasi::p2::add_to_linker_async(linker)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
     let _shadowing = linker.allow_shadowing(true);
-    monotonic_clock::add_to_linker::<Visitor, Still>(linker, |visitor| Halted(visitor.clocks()))?;
+    monotonic_clock::add_to_linker::<Visitor, Still>(linker, |visitor| {
+        let fetching = visitor.fetching();
+        let clocks = visitor.clocks();
+        Halted { clocks, fetching }
+    })?;
     random::add_to_linker::<Visitor, Rolling>(linker, |visitor| &mut visitor.dice)?;
     linker
         .instance(OUTGOING)?
@@ -129,8 +133,8 @@ fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     Ok(())
 }
 
-/// The monotonic clock a handler waits on: it stands still at the call's
-/// moment.
+/// The monotonic clock a handler waits on: it stands still while the handler
+/// has anything to do.
 struct Still;
 
 impl HasData for Still {
@@ -138,39 +142,38 @@ impl HasData for Still {
 }
 
 /// The clocks of a handler's store, as [`Still`] serves them.
-struct Halted<'a>(WasiClocksCtxView<'a>);
+struct Halted<'a> {
+    clocks: WasiClocksCtxView<'a>,
+    fetching: Fetching,
+}
 
 impl monotonic_clock::Host for Halted<'_> {
     fn now(&mut self) -> wasmtime::Result<monotonic_clock::Instant> {
-        monotonic_clock::Host::now(&mut self.0)
+        monotonic_clock::Host::now(&mut self.clocks)
     }
 
     fn resolution(&mut self) -> wasmtime::Result<monotonic_clock::Duration> {
-        monotonic_clock::Host::resolution(&mut self.0)
+        monotonic_clock::Host::resolution(&mut self.clocks)
     }
 
-    /// Ready at once for a moment that came: a moment to come never
-    /// comes, and so fails the call.
+    /// Ready at `when`, which comes once the handler does nothing but wait.
     fn subscribe_instant(
         &mut self,
         when: monotonic_clock::Instant,
     ) -> wasmtime::Result<Resource<DynPollable>> {
-        if when > monotonic_clock::Host::now(&mut self.0)? {
-            return Err(Waited.into());
-        }
-        monotonic_clock::Host::subscribe_duration(&mut self.0, 0)
+        let now = monotonic_clock::Host::now(&mut self.clocks)?;
+        self.subscribe_duration(when.saturating_sub(now))
     }
 
-    /// Ready at once for no wait, as a handler polls without blocking:
-    /// any other fails the call.
+    /// Ready after `when`, and so at once for no wait, as a handler polls
+    /// without blocking.
     fn subscribe_duration(
         &mut self,
         when: monotonic_clock::Duration,
     ) -> wasmtime::Result<Resource<DynPollable>> {
-        if when > 0 {
-            return Err(Waited.into());
-        }
-        monotonic_clock::Host::subscribe_duration(&mut self.0, 0)
+        let moment = self.fetching.clone().after(when);
+        let moment = self.clocks.table.push(moment)?;
+        pollable_of(self.clocks.table, moment)
     }
 }
 
@@ -182,15 +185,10 @@ const TYPES: &str = "wasi:http/types@0.2.12";
 const SUBSCRIBE: &str = "[method]future-incoming-response.subscribe";
 const GET: &str = "[method]future-incoming-response.get";
 
-/// Why a handler stopped: it waited on the clock, which stands still.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the handler waited on the clock")]
-pub(crate) struct Waited;
-
 /// A clock that reads one moment, in nanoseconds since the Unix epoch, and
 /// notes that someone asked for it.
 ///
-/// It moves on to when an answer came, once the handler hears that one.
+/// It moves on as [`Fetching::passes`] says, once the handler only waits.
 #[derive(Debug, Clone)]
 struct Frozen {
     /// When the call was first run.
@@ -237,7 +235,7 @@ impl HostMonotonicClock for Frozen {
         1_000_000
     }
 
-    /// It counts from when the call runs, and stands still with it. So it says
+    /// It counts from when the call runs, and moves on with it. So it says
     /// nothing of what time it is, and a runtime may ask it as it starts.
     fn now(&self) -> u64 {
         self.now.load(Ordering::Relaxed).saturating_sub(self.began)
@@ -401,10 +399,9 @@ pub(crate) fn serve(
             wakes = wakes.saturating_add(1);
         } else if ended {
             return Err(Ran::Refused(Refused::Unanswered));
-        } else if let Some(wanted) = fetching.wanted() {
-            return Err(Ran::Wants(wanted));
         } else {
-            return Err(Ran::Refused(Refused::Stalled));
+            fetching.passes().map_err(Ran::waits)?;
+            wakes = 0;
         }
     }
 }

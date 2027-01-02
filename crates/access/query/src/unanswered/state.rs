@@ -218,6 +218,35 @@ pub enum State {
 }
 
 impl State {
+    /// Those of an operator or a function of values that there is no value of.
+    const OF_VALUES: [Self; 25] = [
+        Self::DivisionByZero,
+        Self::OutOfRange,
+        Self::Unreadable,
+        Self::UnreadableTime,
+        Self::NoSuchTime,
+        Self::TooLongInterval,
+        Self::Syntax,
+        Self::Mistyped,
+        Self::Uncastable,
+        Self::UndefinedFunction,
+        Self::Unsupported,
+        Self::BadSetting,
+        Self::NoSetting,
+        Self::TooLarge,
+        Self::NoValue,
+        Self::NullValue,
+        Self::Check,
+        Self::Twice,
+        Self::Power,
+        Self::Logarithm,
+        Self::Buckets,
+        Self::Part,
+        Self::Escape,
+        Self::Pattern,
+        Self::Unusable,
+    ];
+
     /// Its five letters.
     #[must_use]
     pub fn code(&self) -> &str {

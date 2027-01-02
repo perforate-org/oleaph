@@ -2,7 +2,6 @@
 //! do instead.
 
 use leaph_gql_eval::scalar::ExprEvaluationError;
-use leaph_gql_eval::wrong::{Beside, Undefined, Unknown};
 use leaph_sql::{Misroutine, Misrow, SqlError};
 
 /// What may be meant instead by a statement that is refused for `why`.
@@ -96,48 +95,7 @@ fn instead(why: &Misrow) -> Option<String> {
 /// What there is to say of a value that there is none of for `why`, each by the
 /// letter that a client knows it by.
 pub(super) fn more(why: &ExprEvaluationError) -> Vec<(u8, String)> {
-    if let ExprEvaluationError::Raised(raised) = why {
-        let said = [(b'D', raised.detail()), (b'H', raised.hint())].into_iter();
-        let said = said.filter_map(|(letter, said)| Some((letter, said?.to_owned())));
-        return said.collect();
-    }
-    beside(why).into_iter().collect()
-}
-
-/// The one thing that there is to say, where nobody raised `why`.
-fn beside(why: &ExprEvaluationError) -> Option<(u8, String)> {
-    if *why == ExprEvaluationError::Undefined(Undefined::EscapeString) {
-        let hint = "Escape string must be empty or one character.";
-        return Some((b'H', hint.to_owned()));
-    }
-    if let ExprEvaluationError::Misspelt(misspelt) = why {
-        let beside = misspelt.more()?;
-        let letter = if beside == Beside::Order { b'H' } else { b'D' };
-        return Some((letter, beside.to_string()));
-    }
-    let ExprEvaluationError::Unknown(why) = why else {
-        return None;
-    };
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "there is nothing to add to most"
-    )]
-    let (letter, said) = match &**why {
-        Unknown::Figure(..) => (b'D', "Value must be an integer."),
-        Unknown::Word(..) => (
-            b'D',
-            "The given value did not match any of the allowed values for this field.",
-        ),
-        Unknown::Great(_) => (
-            b'D',
-            "Value must be in the range -2147483648 to 2147483647.",
-        ),
-        Unknown::Hour(_) => (
-            b'H',
-            "Use the 24-hour clock, or give an hour between 1 and 12.",
-        ),
-        Unknown::Placeholder(_) => (b'H', "For a single \"%\" use \"%%\"."),
-        _ => return None,
-    };
-    Some((letter, said.to_owned()))
+    let said = [(b'D', why.detail()), (b'H', why.hint())].into_iter();
+    let said = said.filter_map(|(letter, said)| Some((letter, said?.into_owned())));
+    said.collect()
 }

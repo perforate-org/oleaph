@@ -172,11 +172,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "5014
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `opencypher` reads queries
 # that are in Cypher. `gleaph` adds what neither has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "dda6f23ea4d65b4c8b01d4d0db2b9e06d4be2935", default-features = false, features = ["opencypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "dda6f23ea4d65b4c8b01d4d0db2b9e06d4be2935", default-features = false, features = ["cypher", "zones", "languages"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "dda6f23ea4d65b4c8b01d4d0db2b9e06d4be2935", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "4aed29435dcca1f63bb17904ce6b6a78a7b85bfa", default-features = false, features = ["opencypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "4aed29435dcca1f63bb17904ce6b6a78a7b85bfa", default-features = false, features = ["cypher", "zones", "languages"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "4aed29435dcca1f63bb17904ce6b6a78a7b85bfa", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "dda6f23ea4d65b4c8b01d4d0db2b9e06d4be2935", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "4aed29435dcca1f63bb17904ce6b6a78a7b85bfa", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "23f3da8844d208343362e34ddf9fd0518b231067", default-features = false, features = ["std"] }
 leb128fmt = "0.1"

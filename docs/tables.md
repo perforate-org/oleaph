@@ -285,8 +285,49 @@ one that reads a table that is not there is refused at once. Where a variable an
 query have the same name, the column is meant.
 
 Steps may declare variables and give them values, choose by `IF` and `CASE`, read a row with
-`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. `EXCEPTION` is not supported yet, and
-only the functions of [triggers `AFTER` a statement](#triggers) may write.
+`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. Only the functions of
+[triggers `AFTER` a statement](#triggers) may write.
+
+A variable may be a whole row: a `RECORD` has the columns of whatever row it is given last, and one
+of the type `person` or `person%ROWTYPE` those of the table `person`. `person.age%TYPE` is the type
+of a column.
+
+With `INTO STRICT` the query has to give one row, and `ASSERT` fails where its condition is not
+true. `PERFORM` computes what a query gives for all of its rows, and keeps none of it.
+
+```sql
+CREATE FUNCTION greeting(which INT) RETURNS TEXT LANGUAGE plpgsql AS $$
+DECLARE
+  who person;
+BEGIN
+  SELECT * INTO STRICT who FROM person WHERE id = which;
+  ASSERT who.name IS NOT NULL, 'nobody knows the name';
+  who.name := upper(who.name);
+  RETURN 'Hello ' || who.name;
+END $$;
+SELECT greeting(1);
+```
+
+Where a step between `BEGIN` and `EXCEPTION` fails, the first `WHEN` that names the error says what
+to do instead. Variables keep what they had by then. The error says what it is by `SQLSTATE`,
+`SQLERRM` and `GET STACKED DIAGNOSTICS`, and `RAISE` alone raises it again:
+
+```sql
+CREATE FUNCTION number(said TEXT) RETURNS INT LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN said::int;
+EXCEPTION
+  WHEN invalid_text_representation THEN
+    RETURN NULL;
+  WHEN others THEN
+    RAISE EXCEPTION 'no number: %', SQLERRM;
+END $$;
+SELECT number('12'), number('twelve');
+```
+
+An error of what a query computes for the rows of a table is not caught yet: it fails the
+statement. A block with `EXCEPTION` cannot write to tables yet. `GET DIAGNOSTICS n = ROW_COUNT`
+gives the number of rows of the last query.
 
 The steps of a loop are taken again and again: those of `LOOP` until one of them says `EXIT`, those
 of `WHILE` as long as its condition is true, and those of `FOR` and `FOREACH` for each number, row or

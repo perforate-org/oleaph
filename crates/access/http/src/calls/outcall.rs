@@ -9,6 +9,9 @@
 //! those who run the node ([`Allowed`]). Each request carries a name of its
 //! own as its `Idempotency-Key`, unless the app gave it one: a new leader may
 //! send it again.
+//!
+//! What an app asks a model goes to the server that the node reaches it at
+//! ([`Models`]), which may lie anywhere: those who run the node named it.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -20,12 +23,17 @@ use hyper::header::{HOST, HeaderName, HeaderValue};
 use hyper::{Method as Verb, Request, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_storage::{
-    Destinations, Fetched, Header, Method, Request as Asked, Response, Unanswered,
+    Destinations, Fetched, Header, MODELS, Method, Request as Asked, Response, Unanswered,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
+
+mod models;
+
+use self::models::Routed;
+pub use self::models::{BadModels, Models};
 
 /// Where the apps of a space may call out to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,9 +71,19 @@ impl Allowed {
         }
     }
 
-    /// The address to call `host` on `port` at: the first it resolves to, if one
-    /// of the places admits it.
-    async fn vetted(&self, host: &str, port: u16) -> Result<SocketAddr, Unanswered> {
+    /// Whether one of the places is that of models. One who shares the node
+    /// with others has none of its models.
+    fn admits_models(&self) -> bool {
+        self.by == By::Host
+            && self
+                .places
+                .admitting(MODELS, Secure::Plain.port())
+                .is_some()
+    }
+
+    /// The addresses to call `host` on `port` at: of those it resolves to, the
+    /// ones that one of the places admits.
+    async fn vetted(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Unanswered> {
         let destination = self.places.admitting(host, port);
         let destination = destination.ok_or(Unanswered::Forbidden)?;
         let named = match self.by {
@@ -73,17 +91,24 @@ impl Allowed {
             By::Guest if is_of_the_web(port) => None,
             By::Guest => return Err(Unanswered::Forbidden),
         };
-        let bare = host.trim_start_matches('[').trim_end_matches(']');
-        let mut found = tokio::net::lookup_host((bare, port))
-            .await
-            .map_err(|_| Unanswered::Failed)?;
-        let addr = found.next().ok_or(Unanswered::Failed)?;
-        if is_public(addr.ip()) || named == Some(addr.ip()) {
-            Ok(addr)
-        } else {
-            Err(Unanswered::Forbidden)
+        let mut addrs = found(host, port).await?;
+        addrs.retain(|addr| is_public(addr.ip()) || named == Some(addr.ip()));
+        if addrs.is_empty() {
+            return Err(Unanswered::Forbidden);
         }
+        Ok(addrs)
     }
+}
+
+/// The addresses that `host` resolves to, one at least, with `port`.
+async fn found(host: &str, port: u16) -> Result<Vec<SocketAddr>, Unanswered> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let found = tokio::net::lookup_host((bare, port)).await;
+    let found: Vec<_> = found.map_err(|_| Unanswered::Failed)?.collect();
+    if found.is_empty() {
+        return Err(Unanswered::Failed);
+    }
+    Ok(found)
 }
 
 /// Whether web servers listen on `port`: not those of mail and the like, which
@@ -99,12 +124,16 @@ const IDEMPOTENCY_KEY: &str = "idempotency-key";
 #[derive(Clone)]
 pub struct Sender {
     tls: TlsConnector,
-    patience: Duration,
+    models: Arc<Models>,
+    /// How long it waits for an answer, if not as long as whom it asks may
+    /// take.
+    patience: Option<Duration>,
 }
 
 impl std::fmt::Debug for Sender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Sender")
+            .field("models", &self.models)
             .field("patience", &self.patience)
             .finish_non_exhaustive()
     }
@@ -116,17 +145,19 @@ impl std::fmt::Debug for Sender {
 pub struct Unmade(#[source] tokio_rustls::rustls::Error);
 
 impl Sender {
-    /// A sender that waits up to `patience` for each answer, trusting the
-    /// roots Mozilla trusts.
+    /// A sender that reaches these `models`, trusts the roots Mozilla trusts,
+    /// and waits for each answer as long as
+    /// [whom it asks](oleaph_storage::Addressee::patience) may take.
     ///
     /// # Errors
     ///
     /// When TLS refuses the configuration.
-    pub fn new(patience: Duration) -> Result<Self, Unmade> {
+    pub fn new(models: Models) -> Result<Self, Unmade> {
         let config = oleaph_fetch::Authorities::default().tls().map_err(Unmade)?;
         Ok(Self {
             tls: TlsConnector::from(Arc::new(config)),
-            patience,
+            models: Arc::new(models),
+            patience: None,
         })
     }
 
@@ -134,8 +165,8 @@ impl Sender {
     #[must_use]
     pub fn within(&self, patience: Duration) -> Self {
         Self {
-            tls: self.tls.clone(),
-            patience,
+            patience: Some(patience),
+            ..self.clone()
         }
     }
 
@@ -150,19 +181,44 @@ impl Sender {
     /// is longer than the outcall's limit, and [`Unanswered::Failed`]
     /// otherwise.
     pub async fn send(&self, name: &str, outcall: &Asked, allowed: &Allowed) -> Fetched {
-        tokio::time::timeout(self.patience, self.fetch(name, outcall, allowed))
+        let patience = self.patience;
+        let patience = patience.unwrap_or_else(|| outcall.addressee().patience());
+        tokio::time::timeout(patience, self.fetch(name, outcall, allowed))
             .await
             .unwrap_or(Err(Unanswered::TimedOut))
     }
 
     async fn fetch(&self, key: &str, outcall: &Asked, allowed: &Allowed) -> Fetched {
-        let uri: Uri = outcall.url().parse().map_err(|_| Unanswered::Failed)?;
-        let secure = Secure::of(&uri).ok_or(Unanswered::Failed)?;
-        let host = uri.host().ok_or(Unanswered::Failed)?;
-        let port = uri.port_u16().unwrap_or_else(|| secure.port());
-        let addr = allowed.vetted(host, port).await?;
-        let request = request(key, outcall, &uri)?;
-        let stream = TcpStream::connect(addr)
+        let Some(path) = outcall.of_model() else {
+            let place = Place::of(outcall)?;
+            let addrs = allowed.vetted(place.host()?, place.port).await?;
+            return self.ask(key, outcall, (&place, &addrs)).await;
+        };
+        if !allowed.admits_models() {
+            return Err(Unanswered::Forbidden);
+        }
+        match self.models.route(outcall, path) {
+            Routed::To(server) => {
+                let place = Place::of(&server)?;
+                let addrs = found(place.host()?, place.port).await?;
+                self.ask(key, &server, (&place, &addrs)).await
+            }
+            Routed::Here(response) => Ok(response),
+        }
+    }
+
+    /// Sends `outcall` to its `place`, at the first of its addresses that takes
+    /// the connection.
+    async fn ask(
+        &self,
+        key: &str,
+        outcall: &Asked,
+        (place, addrs): (&Place, &[SocketAddr]),
+    ) -> Fetched {
+        let Place { uri, secure, .. } = place;
+        let host = place.host()?;
+        let request = request(key, outcall, uri)?;
+        let stream = TcpStream::connect(addrs)
             .await
             .map_err(|_| Unanswered::Failed)?;
         match secure {
@@ -182,6 +238,26 @@ impl Sender {
                 exchange(stream, request, outcall.limit()).await
             }
         }
+    }
+}
+
+/// Where a request goes.
+struct Place {
+    uri: Uri,
+    secure: Secure,
+    port: u16,
+}
+
+impl Place {
+    fn of(outcall: &Asked) -> Result<Self, Unanswered> {
+        let uri: Uri = outcall.url().parse().map_err(|_| Unanswered::Failed)?;
+        let secure = Secure::of(&uri).ok_or(Unanswered::Failed)?;
+        let port = uri.port_u16().unwrap_or_else(|| secure.port());
+        Ok(Self { uri, secure, port })
+    }
+
+    fn host(&self) -> Result<&str, Unanswered> {
+        self.uri.host().ok_or(Unanswered::Failed)
     }
 }
 
