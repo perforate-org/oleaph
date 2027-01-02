@@ -2,19 +2,22 @@
 //! members of one of them, and prepared by each shard from what the call
 //! read ([`Claim`]).
 
+mod passing;
+
 use std::sync::Arc;
 
 use futures_util::future::join;
-use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, AppName, Chance, Claim, Command, Deadline, Kept, Metered, Primary,
-    Release, Scout, Settling, Spans, Version,
+    Abort, Access, Ahead, Chance, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
+    Settling, Spans, Version, Wanted,
 };
 
-use super::passing::{locked, pass};
+use self::passing::{locked, pass};
 use super::telling::caught_up;
-use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
+use super::{
+    Across, Coordinator, Ending, MOST_RUNS, Outgoing, Placed, Touched, Transacted, Turn, lock_ttl,
+};
 use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
 use crate::shards::results::{Finds, Results};
 use crate::shards::untold::Changed;
@@ -26,21 +29,25 @@ use crate::shards::{Error, Shards};
 ///
 /// The vertices it adds go where `settling` says.
 ///
-/// It runs where `place` says.
+/// It runs where `place` says, and waits for others as its `turn` says, if it
+/// does.
 pub(crate) async fn run<S: Shards>(
     coordinator: Coordinator<'_, S>,
-    space: SpaceId,
+    (space, turn): (SpaceId, Option<Turn>),
     (call, settling): (&oleaph_storage::Call, Settling),
     place: Place<'_>,
-) -> Result<Result<(Metered, Ending), Abort>, Error> {
+) -> Result<Result<Came, Abort>, Error> {
     if let Place::Here(kept, results) = place {
-        let mut txn = coordinator.begin_for(space, call).await;
+        let has_paid = turn.as_ref().is_some_and(|turn| turn.paid_for.is_some());
+        let mut txn = coordinator.begin_for((space, call), turn).await;
         // Each shard finds whether the app may do what it did in the graph.
         let kept = kept
             .aside(call.whose(space.get()))
             .reaching(Some(Access::Write))
-            // It runs nowhere else.
+            // It runs nowhere else, and again with the answers that it awaits
+            // it draws the same.
             .drawing_from(chance_for(call)?);
+        let kept = if has_paid { kept.tracing() } else { kept };
         let finds = Finds::of(results, (space, call), &kept);
         let mut scout = Scout::new(settling);
         if let Some(finds) = &finds {
@@ -60,14 +67,23 @@ pub(crate) async fn run<S: Shards>(
                     ending = Ending::Out(Transacted::Aborted);
                 }
                 // One that did not commit runs again, or says why not.
-                if let (Ending::Out(Transacted::Committed(_)), Some(app), Some((shard, entry))) =
+                if let (Ending::Out(Transacted::Committed(_)), Some(app), Some((shard, entries))) =
                     (&ending, call.app_name(), logged)
                 {
-                    oleaph_storage::log((space, shard.get()), (call.place(), app), entry);
+                    let on = (space, shard.get());
+                    let log = |entry| oleaph_storage::log(on, (call.place(), app), entry);
+                    entries.into_iter().for_each(log);
                 }
-                Ok((came, ending))
+                Ok(Came::Ended(came, ending))
             }
-            Err(abort) => Err(abort),
+            Err(abort) => match txn.into_wanted() {
+                // Nobody holds for it what those were made from.
+                Some((wanted, _)) if !wanted.only_reads() && uses(finds.as_deref()) => {
+                    Ok(Came::Leans)
+                }
+                Some((wanted, touched)) => Ok(Came::Awaits(wanted, touched)),
+                None => Err(abort),
+            },
         });
     }
     let chance = chance_for(call)?;
@@ -104,7 +120,23 @@ pub(crate) async fn run<S: Shards>(
         (read, written),
     )
     .await;
-    Ok(Ok((came, ending)))
+    Ok(Ok(Came::Ended(came, ending)))
+}
+
+/// What a call that ran ahead came to.
+pub(crate) enum Came {
+    /// It ran to its end, and its transaction came out so.
+    Ended(Metered, Ending),
+    /// It awaits the answers to these requests, and touched this on each shard.
+    Awaits(Box<Wanted>, Vec<Placed>),
+    /// It awaits the answer to a request that cannot be taken back, and found
+    /// results that were kept: it is to run without them.
+    Leans,
+}
+
+/// Whether a call used any of what `finds` found.
+fn uses(finds: Option<&Finds>) -> bool {
+    finds.is_some_and(Finds::is_used)
 }
 
 /// Where a call across shards runs ahead.
@@ -117,43 +149,6 @@ pub(crate) enum Place<'shelf> {
     Here(Box<Kept>, Option<&'shelf Arc<dyn Results>>),
     /// At the members of the shard that holds its first key.
     Home,
-}
-
-impl<'shelf> Place<'shelf> {
-    /// Where `call`, of `app` of `space`, runs, as far as `shards` tells, if
-    /// `results` keeps those that it may find.
-    ///
-    /// Only crash fault tolerant shards take this client's word for what a call
-    /// writes. One that only reads runs here on others too, if that is where
-    /// results are kept and this client has what runs it: they look whether all
-    /// that it read stands still, as they do for any transaction.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Refused`] when it is to run here, and this client knows of no
-    /// such app.
-    pub(crate) fn of<S: Shards>(
-        shards: &S,
-        (space, app, call): (SpaceId, &AppName, &oleaph_storage::Call),
-        results: Option<&'shelf Arc<dyn Results>>,
-    ) -> Result<Self, Error> {
-        let kept = || {
-            let (versions, allowance) = shards.installed(space, app)?;
-            let release = versions.release(call.edition(), || call.person())?;
-            let body = oleaph_storage::module(release.digest());
-            Some(Box::new(Kept::installed(body, allowance, release)))
-        };
-        if shards.assurance(space) == Some(Assurance::Cft) {
-            let kept = kept().ok_or(Error::Refused(Abort::Uninstalled))?;
-            return Ok(Self::Here(kept, results));
-        }
-        let results = results.filter(|_| call.access() == Access::Read);
-        let here = results.and_then(|results| {
-            let kept = kept().filter(|kept| kept.body().is_some())?;
-            Some(Self::Here(kept, Some(results)))
-        });
-        Ok(here.unwrap_or(Self::Home))
-    }
 }
 
 /// A call that ran ahead.
@@ -179,7 +174,7 @@ async fn rehearsed<S: Shards>(
     coordinator: Coordinator<'_, S>,
     (space, (call, chance), settling): (SpaceId, (&oleaph_storage::Call, Chance), Settling),
 ) -> Result<Result<Ran, Abort>, Error> {
-    let mut txn = coordinator.begin_for(space, call).await;
+    let mut txn = coordinator.begin_for((space, call), None).await;
     let now = coordinator.shards.now();
     let read = ((now, chance), Scout::new(settling));
     let rehearsal = rehearse(coordinator, &mut txn, (space, call), read).await?;

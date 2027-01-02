@@ -420,7 +420,8 @@ impl Part {
     /// every vertex it read or changes an edge of, and the keys that what it
     /// leaves goes with.
     /// A span it hands on the shard holds, and one it takes it does not.
-    pub(crate) fn fits(&self, held: &Spans) -> bool {
+    #[must_use]
+    pub fn fits(&self, held: &Spans) -> bool {
         let hands = self.hands().is_none_or(|handing| handing.fits(held));
         let leaves = self.leaves().is_none_or(|left| left.fits(held));
         self.transaction.fits(held) && holds_reached(held, &self.edges) && hands && leaves
@@ -534,10 +535,14 @@ impl Part {
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its release, or a 2, the same
     /// and the digest of the claim the shard found it from, each followed
-    /// by what it leaves, as [`Leaving::encode`] writes it,
+    /// by what it leaves, as `Leaving::encode` writes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
-    /// for none, or as [`Handing::encode`] writes it.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    /// for none, or as `Handing::encode` writes it.
+    ///
+    /// # Errors
+    ///
+    /// When it is too large.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.space.get().to_le_bytes());
         self.transaction.encode(out)?;
         match self.by.as_deref() {
@@ -567,7 +572,11 @@ impl Part {
     }
 
     /// Reads a part written by [`Part::encode`].
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let space = SpaceId::new(reader.read()?);
         let part = Self::new(space, Transaction::decode(reader)?);
         let part = match reader.read::<u8>()? {

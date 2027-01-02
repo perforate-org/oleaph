@@ -31,7 +31,7 @@ mod shelf;
 mod stretch;
 mod watches;
 
-pub use holds::{Claim, Flight, Holds, Patience};
+pub use holds::{Claim, Flight, Footing, Holds, Patience};
 pub use reads::{Reads, Recorded, Recorder};
 pub use room::{Name, Room};
 pub use shelf::Shelf;

@@ -2,11 +2,14 @@
 //! Byzantine fault tolerant, against replicas that apply what they are sent.
 
 mod kept;
+mod paying;
 
+use std::collections::VecDeque;
+use std::future::pending;
 use std::mem;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicUsize, Ordering, Ordering::SeqCst};
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::{Replicated as _, Route};
@@ -20,6 +23,7 @@ use oleaph_storage::{
     Pledge, Prepare, Primary, Quota, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
+use tokio::time::Instant;
 
 use super::super::{Direct, outrun};
 use crate::across::Coordinator;
@@ -32,6 +36,11 @@ const HALF: &[u8] = b"app/shop/m";
 
 /// What the first shard pledges each call that asks for a value.
 const PLEDGE: Pledge = Pledge::new([5; 32], None);
+
+/// Lets `length` go by on the paused clock of a test.
+async fn passes(length: Duration) {
+    let _elapsed = tokio::time::timeout(length, pending::<()>()).await;
+}
 
 /// Two shards with the app installed, `a` at 1 on the first and `z` at 26
 /// on the second, which vouch for all they apply.
@@ -65,6 +74,12 @@ struct Pair {
     crowd: AtomicUsize,
     /// Whether the shards take no part of a call that was given one.
     bars: Mutex<bool>,
+    /// Since when its clock runs, if it does.
+    began: Option<Instant>,
+    /// What the first shard answers to the next calls it is to run.
+    scripted: Mutex<VecDeque<Reply>>,
+    /// How many of the next writes apply, and nobody hears that they did.
+    unheard: AtomicUsize,
 }
 
 impl Pair {
@@ -110,6 +125,9 @@ impl Pair {
             paused: Pauses::NONE,
             crowd: AtomicUsize::new(0),
             bars: Mutex::new(false),
+            began: None,
+            scripted: Mutex::default(),
+            unheard: AtomicUsize::new(0),
         }
     }
 
@@ -170,6 +188,13 @@ impl Pair {
             let count = replica.read(|state| state.kv().outbox().count());
             count.now_or_never().unwrap().unwrap()
         })
+    }
+
+    /// Whether who proposed something hears what it came to, one less time.
+    fn hears(&self) -> bool {
+        let less = |unheard: usize| unheard.checked_sub(1);
+        let relaxed = Ordering::Relaxed;
+        self.unheard.fetch_update(relaxed, relaxed, less).is_err()
     }
 
     fn count_rehearsal(&self) {
@@ -243,7 +268,11 @@ impl Shards for Pair {
                 self.count_rehearsal();
                 asked.answer(replica, Deadline::from_millis(NOW)).await
             }
-            Call::Propose(command) => {
+            Call::Propose(Command::Call(_)) if !self.scripted.lock().is_empty() => {
+                self.scripted.lock().pop_front()?
+            }
+            Call::Propose(_) | Call::Hold(_) if call.proposes().is_some() => {
+                let command = call.proposes()?.clone();
                 self.sent.lock().push((shard, command.clone()));
                 if let Some(given) = self.gives(&command) {
                     return Some(given);
@@ -256,7 +285,10 @@ impl Shards for Pair {
                 if let Some(late) = late {
                     assert_eq!(self.run_call(&late), Ok(replied(&self.told.lock())));
                 }
-                answer(replica, Call::Propose(command)).await
+                let reply = answer(replica, call).await;
+                // One that came to nothing is no write.
+                let is_heard = !matches!(reply, Reply::Applied(_)) || self.hears();
+                is_heard.then_some(reply)?
             }
             Call::Grounded(command, proofs) => {
                 if matches!(*command, Command::Ahead(_)) {
@@ -269,10 +301,14 @@ impl Shards for Pair {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::from_millis(NOW)
+        let ran = self.began.map_or(Duration::ZERO, |began| began.elapsed());
+        Deadline::from_millis(NOW).after(ran)
     }
 
-    async fn pause(&self, _length: std::time::Duration) {
+    async fn pause(&self, length: Duration) {
+        if self.began.is_some() {
+            passes(length).await;
+        }
         let mut pauses = self.pauses.lock();
         *pauses = pauses.checked_add(1).unwrap();
         let now = |(nth, _): &mut (usize, Command)| *nth == *pauses;
