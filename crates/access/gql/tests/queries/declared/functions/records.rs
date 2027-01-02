@@ -25,7 +25,7 @@ fn there(bodies: &[&str]) -> Asked {
 //# of the type `person` or `person%ROWTYPE` those of the table `person`.
 #[test]
 fn a_variable_may_be_a_whole_row() {
-    let mut asked = there(&[
+    let asked = there(&[
         "DECLARE r RECORD; BEGIN SELECT * INTO r FROM item WHERE no = a; RETURN r.no || r.name; END",
         "DECLARE r item; BEGIN SELECT * INTO r FROM item WHERE no = a; r.name := upper(r.name); \
          r.size := coalesce(r.size, 0) + 1; RETURN r.name || r.size; END",
@@ -45,7 +45,7 @@ fn a_variable_may_be_a_whole_row() {
 
 #[test]
 fn a_row_is_what_the_turn_before_left_it() {
-    let mut asked = there(&[
+    let asked = there(&[
         "DECLARE r RECORD; s TEXT := ''; BEGIN SELECT 'z' AS name, 0 AS no INTO r; \
          FOR i IN 1..a LOOP s := s || r.name; SELECT no, name INTO r FROM item WHERE no = i; \
          END LOOP; RETURN s || coalesce(r.name, '-'); END",
@@ -66,7 +66,7 @@ fn a_row_is_what_the_turn_before_left_it() {
 //# With `INTO STRICT` the query has to give one row, and `ASSERT` fails where its condition is not true.
 #[test]
 fn what_has_to_be_true_is() {
-    let mut asked = there(&[
+    let asked = there(&[
         "DECLARE n INT; BEGIN SELECT no INTO STRICT n FROM item WHERE no >= a; RETURN n; END",
         "DECLARE r item; BEGIN SELECT * INTO STRICT r FROM item WHERE no = a; RETURN r.name; END",
         "BEGIN ASSERT a < 3; RETURN 'ok'; END",
@@ -93,7 +93,7 @@ fn what_has_to_be_true_is() {
 //# `PERFORM` computes what a query gives for all of its rows, and keeps none of it.
 #[test]
 fn what_is_performed_is_done_for_every_row() {
-    let mut asked = there(&[
+    let asked = there(&[
         "BEGIN PERFORM check_size(size) FROM item WHERE no <= a; RETURN FOUND; END",
         "BEGIN PERFORM check_size(a); RETURN 'ok'; END",
         "BEGIN PERFORM * FROM item WHERE no = a; RETURN FOUND; END",
