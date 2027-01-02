@@ -83,6 +83,25 @@ fn a_handler_answers_its_routes() {
     assert_eq!(answered(&echoed), (200, "posted".to_owned()));
 }
 
+/// Tokio makes a task that received much rest: its channels say that they
+/// have nothing yet. A shard that plays its log again applies calls without
+/// end in one task, where each comes to what it came to on its own.
+#[test]
+fn a_call_comes_to_the_same_however_many_ran_before_it_in_the_task() {
+    let mut state = installed();
+    let posted = (Method::Post, "/echo", "posted");
+    let alone = visit(&mut state, (2, 1_000), posted);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        for version in 3..=200 {
+            let reply = visit(&mut state, (version, 1_000), posted);
+            assert_eq!(reply, alone, "the call at {version}");
+        }
+    });
+}
+
 #[test]
 fn a_handler_reads_who_called() {
     let mut state = installed();

@@ -33,6 +33,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph reseal <archive>` | seals an archive with [the first key](backup.md#change-the-sealing-key) alone |
 | `oleaph recovery <file>` | makes a [recovery key](backup.md#a-recovery-key) |
 | `oleaph recover <archive>` | brings lost sealing keys back with it |
+| `oleaph replay <archive>` | does all in an archive again, to [try a release](backup.md#try-a-new-release-on-the-archive) |
 | `oleaph rewind <archive>` | takes a [`bft` shard](backup.md#restore-a-bft-space) back to a moment |
 | `oleaph keep <bucket>` | says where a bucket is [copied to](copies.md) |
 | `oleaph keeper <places>` | makes those copies |

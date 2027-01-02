@@ -154,6 +154,7 @@ async fn grounded(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -171,14 +172,15 @@ pub(crate) mod tests {
     const START: Deadline = Deadline::from_millis(1_000);
 
     /// A node in `dir` that founded a cluster of its own, serving until the
-    /// server goes.
+    /// server goes. It keeps what its shards applied for an archive.
     pub(crate) fn founded(dir: &Path) -> (Store, Server) {
         let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
         let here = "127.0.0.1:0".parse().unwrap();
         let endpoint = Endpoint::bind(here, member.secret(), BTreeMap::new()).unwrap();
         let peer = member.peer(endpoint.local_addr().unwrap());
         let located = member.at(peer.addr());
-        let store = Store::open(located, dir, Settings::default(), endpoint.transport()).unwrap();
+        let settings = Settings::default().trailing(NonZeroU64::new(1 << 26).unwrap());
+        let store = Store::open(located, dir, settings, endpoint.transport()).unwrap();
         let server = endpoint.serve(store.inbox()).unwrap();
         store.found([(NodeId::new(1), peer)]).unwrap();
         (store, server)

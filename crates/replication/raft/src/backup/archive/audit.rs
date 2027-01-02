@@ -4,8 +4,6 @@
 use std::sync::Arc;
 
 use oleaph_cft::Index;
-use oleaph_codec::Reader;
-use oleaph_levels::Release;
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
 
@@ -13,8 +11,6 @@ use crate::backup::archive::format::{Manifest, Section, sections};
 use crate::backup::archive::library::Find;
 use crate::backup::archive::{Archive, Broken, Early, LOG, Result, bases, moment, named, number};
 use crate::backup::rewind::{Played, Replay, Unplayable};
-use crate::replica::cft::machine::Held;
-use crate::snapshot::codec::Meta as _;
 
 pub use crate::backup::archive::format::Verdict;
 
@@ -172,11 +168,10 @@ impl Audit {
         }
         if !replay.is_there() {
             early.missing(|section| play(&mut replay, section))?;
-            let (_, state) = replay.at();
-            let clock = state.kv().now();
+            let clock = replay.clock();
             return Err(Unplayable::Short { shard, clock }.into());
         }
-        Ok(if gave(&replay, &wanted)? {
+        Ok(if replay.is_at(wanted.meta(), wanted.chunks())? {
             Verdict::Sound
         } else {
             let reason = "the entries give another state than the replica had";
@@ -195,29 +190,6 @@ fn play(replay: &mut Replay, section: &Section) -> Result<Played, Unplayable> {
     section
         .entries()
         .try_fold(Played::Known, |_, (index, entry)| replay.play(index, entry))
-}
-
-/// Whether `replay` is at the state the base `wanted` is of. Equal states
-/// are cut into equal chunks.
-fn gave(replay: &Replay, wanted: &Manifest) -> Result<bool> {
-    let (at, state) = replay.at();
-    let held = Held::read(Release::OURS, &mut Reader::new(wanted.meta()));
-    let held = held.map(Held::into_applied);
-    let same = held.is_ok_and(|(applied, carried)| (applied, &carried) == at);
-    if !same {
-        return Ok(false);
-    }
-    let mut digests = wanted.chunks().iter();
-    for chunk in state.chunks_after(None) {
-        let (chunk, _) = chunk?;
-        if digests
-            .next()
-            .is_none_or(|digest| blake3::hash(&chunk) != *digest)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(digests.next().is_none())
 }
 
 /// The folder of the checks of `shard`.

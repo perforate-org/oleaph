@@ -31,8 +31,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
+use crate::charter::past::chronicle::{Chronicle, Untold};
 use crate::complaints::complain;
 
 /// How often a node looks for spaces to bring back.
@@ -345,7 +345,7 @@ mod tests {
     use oleaph_storage::SpaceId;
 
     use super::*;
-    use crate::charter::chronicle::Told;
+    use crate::charter::past::chronicle::Told;
 
     const SHARD: ShardId = ShardId::new(40);
     const BESIDE: ShardId = ShardId::new(41);

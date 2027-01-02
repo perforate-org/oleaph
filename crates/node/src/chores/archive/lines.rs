@@ -22,8 +22,8 @@ use oleaph_shard::ShardId;
 use tokio::task::JoinSet;
 
 use crate::charter::Committees;
-use crate::charter::chronicle::{Chronicle, Kept, Told};
 use crate::charter::lineage::{self, Cradles, Removed};
+use crate::charter::past::chronicle::{Chronicle, Kept, Told};
 use crate::chores::archive::TRIMMED;
 use crate::chores::archive::bodies::is_recent;
 

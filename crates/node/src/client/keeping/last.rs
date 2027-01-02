@@ -9,8 +9,8 @@ use oleaph_shard::ShardId;
 use oleaph_vault::Excerpt;
 
 use crate::args::archival::moment::Moment;
-use crate::charter::chronicle::{Chronicle, Joined, Lasting};
-use crate::charter::restore::{Unrestored, unsound};
+use crate::charter::past::chronicle::{Chronicle, Joined, Lasting};
+use crate::charter::past::restore::{Unrestored, unsound};
 
 /// The files of an archive that give back its last moment.
 #[derive(Debug, Clone)]
@@ -104,7 +104,7 @@ mod tests {
     use oleaph_shard::ShardId;
 
     use super::{gap, last, marked, near};
-    use crate::charter::chronicle::{Joined, Lasting};
+    use crate::charter::past::chronicle::{Joined, Lasting};
 
     #[test]
     fn what_was_marked_shortly_before_counts() {

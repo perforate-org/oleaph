@@ -14,6 +14,8 @@ pub(crate) mod script;
 pub(crate) mod two_phase;
 pub(crate) mod txn;
 
+use std::fmt;
+
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Change;
 use oleaph_levels::Level;
@@ -142,23 +144,137 @@ pub(crate) enum OfKeys<'c> {
     Script(&'c Script),
 }
 
-const KIND_KV: u8 = 1;
-const KIND_TXN: u8 = 2;
-const KIND_PREPARE: u8 = 3;
-const KIND_DECIDE: u8 = 4;
-const KIND_COLLECT: u8 = 5;
-const KIND_SCRIPT: u8 = 6;
-const KIND_CALL: u8 = 7;
-const KIND_INSTALL: u8 = 8;
-const KIND_OUTCALLED: u8 = 9;
-const KIND_GRAPH: u8 = 10;
-const KIND_TICK: u8 = 11;
-const KIND_HAND: u8 = 12;
-const KIND_AHEAD: u8 = 13;
-const KIND_WHOLE: u8 = 14;
-const KIND_MAILED: u8 = 15;
+/// The kind of a [`Command`], one for each of its variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Kind {
+    /// [`Command::Kv`].
+    Kv,
+    /// [`Command::Txn`].
+    Txn,
+    /// [`Command::Prepare`].
+    Prepare,
+    /// [`Command::Decide`].
+    Decide,
+    /// [`Command::Collect`].
+    Collect,
+    /// [`Command::Script`].
+    Script,
+    /// [`Command::Call`].
+    Call,
+    /// [`Command::Install`].
+    Install,
+    /// [`Command::Outcalled`].
+    Outcalled,
+    /// [`Command::Graph`].
+    Graph,
+    /// [`Command::Tick`].
+    Tick,
+    /// [`Command::Hand`].
+    Hand,
+    /// [`Command::Ahead`].
+    Ahead,
+    /// [`Command::Whole`].
+    Whole,
+    /// [`Command::Mailed`].
+    Mailed,
+}
+
+impl Kind {
+    /// All of them: one that is missing here is not read from a log.
+    pub const ALL: [Self; 15] = [
+        Self::Kv,
+        Self::Txn,
+        Self::Prepare,
+        Self::Decide,
+        Self::Collect,
+        Self::Script,
+        Self::Call,
+        Self::Install,
+        Self::Outcalled,
+        Self::Graph,
+        Self::Tick,
+        Self::Hand,
+        Self::Ahead,
+        Self::Whole,
+        Self::Mailed,
+    ];
+
+    /// What the encoding of a command of this kind names it by.
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Kv => 1,
+            Self::Txn => 2,
+            Self::Prepare => 3,
+            Self::Decide => 4,
+            Self::Collect => 5,
+            Self::Script => 6,
+            Self::Call => 7,
+            Self::Install => 8,
+            Self::Outcalled => 9,
+            Self::Graph => 10,
+            Self::Tick => 11,
+            Self::Hand => 12,
+            Self::Ahead => 13,
+            Self::Whole => 14,
+            Self::Mailed => 15,
+        }
+    }
+
+    /// Reads a [tag](Self::tag).
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.read()?;
+        let mut all = Self::ALL.into_iter();
+        all.find(|kind| kind.tag() == tag)
+            .ok_or(DecodeError::Tag(tag))
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Kv => "kv",
+            Self::Txn => "transaction",
+            Self::Prepare => "prepare",
+            Self::Decide => "decide",
+            Self::Collect => "collect",
+            Self::Script => "script",
+            Self::Call => "call",
+            Self::Install => "install",
+            Self::Outcalled => "outcalled",
+            Self::Graph => "graph",
+            Self::Tick => "tick",
+            Self::Hand => "hand",
+            Self::Ahead => "ahead",
+            Self::Whole => "whole",
+            Self::Mailed => "mailed",
+        })
+    }
+}
 
 impl Command {
+    /// Which kind it is of.
+    #[must_use]
+    pub const fn kind(&self) -> Kind {
+        match self {
+            Self::Kv(_) => Kind::Kv,
+            Self::Txn(_) => Kind::Txn,
+            Self::Prepare(_) => Kind::Prepare,
+            Self::Whole(_) => Kind::Whole,
+            Self::Ahead(_) => Kind::Ahead,
+            Self::Decide(_) => Kind::Decide,
+            Self::Collect(_) => Kind::Collect,
+            Self::Script(_) => Kind::Script,
+            Self::Call(_) => Kind::Call,
+            Self::Install(_) => Kind::Install,
+            Self::Outcalled(_) => Kind::Outcalled,
+            Self::Mailed(_) => Kind::Mailed,
+            Self::Graph(_) => Kind::Graph,
+            Self::Hand(_) => Kind::Hand,
+            Self::Tick => Kind::Tick,
+        }
+    }
+
     /// The command, or, for a [transaction whole](Whole), one that does the
     /// same and has the shard keep no decision of it; `None` when an app
     /// wrote that transaction, or it does more than read and write keys.
@@ -498,10 +614,9 @@ impl Command {
     }
 
     fn encoding(self, writes: Written) -> Result<Encoded> {
-        let mut payload = vec![VERSION];
+        let mut payload = vec![VERSION, self.kind().tag()];
         match &self {
             Self::Kv(batch) => {
-                payload.push(KIND_KV);
                 let batch = match writes {
                     Written::Something => written(batch)?,
                     Written::Nothing => batch,
@@ -509,66 +624,53 @@ impl Command {
                 batch.encode(&mut payload)?;
             }
             Self::Txn(transaction) => {
-                payload.push(KIND_TXN);
                 if transaction.is_empty() {
                     return Err(Error::EmptyBatch);
                 }
                 transaction.encode(&mut payload)?;
             }
             Self::Prepare(prepare) => {
-                payload.push(KIND_PREPARE);
                 prepare.encode(&mut payload)?;
             }
             Self::Whole(whole) => {
-                payload.push(KIND_WHOLE);
                 whole.encode(&mut payload)?;
             }
             Self::Ahead(ahead) => {
-                payload.push(KIND_AHEAD);
                 ahead.encode(&mut payload)?;
             }
             Self::Decide(decide) => {
-                payload.push(KIND_DECIDE);
                 decide.encode(&mut payload)?;
             }
             Self::Collect(step) => {
-                payload.push(KIND_COLLECT);
                 step.encode(&mut payload);
             }
             Self::Script(script) => {
                 if script.is_empty() {
                     return Err(Error::EmptyBatch);
                 }
-                payload.push(KIND_SCRIPT);
                 script.encode(&mut payload)?;
             }
             Self::Call(call) => {
-                payload.push(KIND_CALL);
                 call.encode(&mut payload)?;
             }
             Self::Install(install) => {
-                payload.push(KIND_INSTALL);
                 install.encode(&mut payload)?;
             }
             Self::Outcalled(outcalled) => {
-                payload.push(KIND_OUTCALLED);
                 outcalled.encode(&mut payload)?;
             }
             Self::Mailed(mailed) => {
-                payload.push(KIND_MAILED);
                 mailed.encode(&mut payload)?;
             }
             Self::Graph(change) => {
-                payload.push(KIND_GRAPH);
                 change
                     .encode(&mut payload)
                     .map_err(|_| Error::BatchTooLarge)?;
             }
             Self::Hand(step) => {
-                payload.push(KIND_HAND);
                 step.encode(&mut payload)?;
             }
-            Self::Tick => payload.push(KIND_TICK),
+            Self::Tick => {}
         }
         if payload.len() > oleaph_wal::MAX_PAYLOAD_LEN {
             return Err(Error::BatchTooLarge);
@@ -581,8 +683,8 @@ impl Command {
 
     /// Whether `payload` begins as that of a [`Command::Mailed`] does.
     #[must_use]
-    pub const fn says_mailed(payload: &[u8]) -> bool {
-        matches!(payload, [VERSION, KIND_MAILED, ..])
+    pub fn says_mailed(payload: &[u8]) -> bool {
+        payload.starts_with(&[VERSION, Kind::Mailed.tag()])
     }
 
     /// Decodes a payload written by [`Command::encode`], where commands are
@@ -600,23 +702,22 @@ impl Command {
         if brought > level {
             return Err(DecodeError::Level(brought.get()));
         }
-        let command = match reader.read::<u8>()? {
-            KIND_KV => Self::Kv(WriteBatch::decode(&mut reader)?),
-            KIND_TXN => Self::Txn(Transaction::decode(&mut reader)?),
-            KIND_PREPARE => Self::Prepare(Prepare::decode(&mut reader)?),
-            KIND_DECIDE => Self::Decide(Decide::decode(&mut reader)?),
-            KIND_COLLECT => Self::Collect(Collect::decode(&mut reader)?),
-            KIND_SCRIPT => Self::Script(Script::decode(&mut reader)?),
-            KIND_CALL => Self::Call(Call::decode(&mut reader)?),
-            KIND_INSTALL => Self::Install(Install::decode(&mut reader)?),
-            KIND_OUTCALLED => Self::Outcalled(Outcalled::decode(&mut reader)?),
-            KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
-            KIND_MAILED => Self::Mailed(Mailed::decode(&mut reader)?),
-            KIND_TICK => Self::Tick,
-            KIND_AHEAD => Self::Ahead(Box::new(Ahead::decode(&mut reader)?)),
-            KIND_WHOLE => Self::Whole(Whole::decode(&mut reader)?),
-            KIND_HAND => Self::Hand(Hand::decode(&mut reader)?),
-            other => return Err(DecodeError::Tag(other)),
+        let command = match Kind::read(&mut reader)? {
+            Kind::Kv => Self::Kv(WriteBatch::decode(&mut reader)?),
+            Kind::Txn => Self::Txn(Transaction::decode(&mut reader)?),
+            Kind::Prepare => Self::Prepare(Prepare::decode(&mut reader)?),
+            Kind::Decide => Self::Decide(Decide::decode(&mut reader)?),
+            Kind::Collect => Self::Collect(Collect::decode(&mut reader)?),
+            Kind::Script => Self::Script(Script::decode(&mut reader)?),
+            Kind::Call => Self::Call(Call::decode(&mut reader)?),
+            Kind::Install => Self::Install(Install::decode(&mut reader)?),
+            Kind::Outcalled => Self::Outcalled(Outcalled::decode(&mut reader)?),
+            Kind::Graph => Self::Graph(Change::decode(&mut reader)?),
+            Kind::Mailed => Self::Mailed(Mailed::decode(&mut reader)?),
+            Kind::Tick => Self::Tick,
+            Kind::Ahead => Self::Ahead(Box::new(Ahead::decode(&mut reader)?)),
+            Kind::Whole => Self::Whole(Whole::decode(&mut reader)?),
+            Kind::Hand => Self::Hand(Hand::decode(&mut reader)?),
         };
         reader.finish()?;
         Ok(command)
@@ -649,7 +750,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::ops::Bound;
 
-    use super::{Command, Encoded};
+    use oleaph_codec::Reader;
+
+    use super::{Command, Encoded, Kind};
     use crate::across::{Deadline, Moments, Primary, TxnId};
     use crate::command::script::{Script, Watch};
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare, Whole};
@@ -661,6 +764,19 @@ mod tests {
     use crate::version::Version;
     use oleaph_codec::DecodeError;
     use oleaph_levels::Level;
+
+    #[test]
+    fn each_kind_has_a_tag_and_a_name_of_its_own() {
+        let tags: BTreeSet<_> = Kind::ALL.map(Kind::tag).into();
+        assert_eq!(tags.len(), Kind::ALL.len());
+        let names: BTreeSet<_> = Kind::ALL.map(|kind| kind.to_string()).into();
+        assert_eq!(names.len(), Kind::ALL.len());
+        for kind in Kind::ALL {
+            let read = Kind::read(&mut Reader::new(&[kind.tag()]));
+            assert_eq!(read, Ok(kind));
+        }
+        assert!(Kind::read(&mut Reader::new(&[0])).is_err());
+    }
 
     #[test]
     fn a_command_of_keys_changes_nothing_else() {
@@ -955,7 +1071,7 @@ mod tests {
     #[test]
     fn a_tick_fits_anywhere_and_has_no_body() {
         let encoded = Command::Tick.encode().unwrap();
-        assert_eq!(encoded.payload(), [super::VERSION, super::KIND_TICK]);
+        assert_eq!(encoded.payload(), [super::VERSION, Kind::Tick.tag()]);
         assert_eq!(
             Command::decode(Level::FIRST, encoded.payload()),
             Ok(Command::Tick)

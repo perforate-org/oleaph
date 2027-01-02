@@ -41,7 +41,7 @@ use std::io;
 use std::time::{Duration, SystemTime};
 
 use oleaph_bft::dag::{
-    Inventory, Lineage, Picture, Recollection, Replay, Rewind, Stretch, Unfounded,
+    Certificate, Inventory, Lineage, Picture, Recollection, Replay, Rewind, Stretch, Unfounded,
 };
 use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Parted, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
@@ -80,6 +80,30 @@ pub enum Untold {
     /// heights.
     #[error("the archive holds nothing of {0} from before that moment")]
     Late(ShardId),
+}
+
+/// Plays what `stretch` has beyond what `replay` did, as `told` watches.
+fn watched(replay: &mut Replay, stretch: &Stretch, told: &mut impl Watching) -> Result<(), Untold> {
+    let mut words = stretch.words().iter().peekable();
+    for passed in stretch.passed() {
+        told.signed(replay.hear(&mut words)?);
+        if passed.height() > replay.height() {
+            replay.pass(passed)?;
+            told.ran(passed.height());
+        }
+    }
+    told.signed(replay.hear(&mut words)?);
+    Ok(())
+}
+
+/// Who is told of heights as they are played again.
+pub(crate) trait Watching {
+    /// The one at `height` ran.
+    fn ran(&mut self, height: Height);
+
+    /// The last that ran came to the state `word` is of, if there is one: its
+    /// committee signed it.
+    fn signed(&mut self, word: Option<&Certificate>);
 }
 
 /// What a record says of a shard that a split made: anyone may have written
@@ -571,6 +595,39 @@ impl Chronicle {
             let stretches = pages.map(|page| self.page(*page).map_err(Untold::from));
             Recollection::play(replay, at, stretches).map(Some)
         })
+    }
+
+    /// Plays all heights of the shard again, from the first state it holds, or
+    /// from `founding`, which the shard started from, where the first heights
+    /// are there. `told` hears of each, and of each whose state the committee, as
+    /// `lineage` has it, signed.
+    ///
+    /// # Errors
+    ///
+    /// When the record does not hold them, or a height comes to another state
+    /// than was signed.
+    pub(crate) fn replay(
+        &self,
+        founding: Ledger,
+        lineage: Lineage,
+        told: &mut impl Watching,
+    ) -> Result<(), Untold> {
+        let pages = self.pages()?;
+        let mut replay = Replay::new(founding, lineage);
+        if !pages.first().is_some_and(|page| page.is_first()) {
+            let first = self.states()?.into_iter().next();
+            let kept = first.ok_or(Untold::Late(self.shard))?;
+            let inventory = self.state(kept)?;
+            replay
+                .leap(kept.height, &inventory, |part| self.part(part))
+                .map_err(Broken::Io)?;
+        }
+        for page in pages {
+            if page.last > replay.height() {
+                watched(&mut replay, &self.page(page)?, told)?;
+            }
+        }
+        Ok(())
     }
 
     /// What `play` gives with a replay and the pages: one from the last state it

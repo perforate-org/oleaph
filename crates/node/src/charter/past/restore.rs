@@ -25,7 +25,7 @@ use oleaph_storage::{Digest, Edition, Revision, Sure as _};
 
 use crate::args::archival::moment::Moment;
 use crate::charter::bodies::{self, CHUNKS, Source, Uncarried};
-use crate::charter::chronicle::Chronicle;
+use crate::charter::past::chronicle::Chronicle;
 
 /// Why no cluster was founded from a backup or an archive.
 #[derive(Debug, thiserror::Error)]

@@ -212,7 +212,11 @@ impl Replay {
     /// Checks those of `words` that come next and are of the height it is at,
     /// unless it applied none since it started or moved on to a state, and passes
     /// over those of heights before: the one that showed it, if one did.
-    pub(super) fn hear<'a>(
+    ///
+    /// # Errors
+    ///
+    /// As [`Replay::show`].
+    pub fn hear<'a>(
         &mut self,
         words: &mut Peekable<impl Iterator<Item = &'a Certificate>>,
     ) -> Result<Option<&'a Certificate>, Unfounded> {

@@ -49,10 +49,8 @@ use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use oleaph_statements::Statements;
 use oleaph_storage::{Deadline, Window};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines, Stdin};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
-#[cfg(unix)]
-use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -61,7 +59,7 @@ use crate::args::{Http, Numbered, Served, Settings, Start};
 use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery, Told};
-use crate::charter::restore;
+use crate::charter::past::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Hosting, Seat};
 use crate::chores::balance::fare::Witness;
@@ -74,6 +72,7 @@ use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, levels, outcall, reap, report, sweep,
 };
 use crate::complaints::complain;
+use crate::console::commands::Commands;
 use crate::console::{Reply, execute};
 use crate::shown::Graphs;
 use crate::shown::noticing;
@@ -196,7 +195,10 @@ pub enum NodeError {
     Unrestored(#[from] restore::Unrestored),
     /// A BFT shard could not be taken back to a moment.
     #[error(transparent)]
-    Unwound(#[from] charter::rewind::Unwound),
+    Unwound(#[from] charter::past::rewind::Unwound),
+    /// An archive does not play to what it was.
+    #[error(transparent)]
+    Unplayed(#[from] charter::past::replay::Unplayed),
     /// The node's directory is another release's.
     #[error("{0}: start on another directory, or with that release")]
     Release(#[from] release::Foreign),
@@ -904,10 +906,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             let (net, own) = ((&quic, &anchors), &credentials);
             match execute((&store, &witness, &indexes, &views), &held, net, own, &line).await {
                 Reply::Show(text) => say(&mut out, &text).await?,
-                Reply::After(chore) => {
-                    let came = turns.after(chore).await;
-                    say(&mut out, &format!("ok: {came}")).await?;
-                }
+                Reply::After(chore) => match commands.unless_quit(turns.after(chore)).await? {
+                    Some(came) => say(&mut out, &format!("ok: {came}")).await?,
+                    None => break,
+                },
                 Reply::Quit => break,
             }
         }
@@ -964,68 +966,6 @@ fn rounds(every: Duration) -> tokio::time::Interval {
 /// beside it.
 async fn say(out: &mut tokio::io::Stdout, text: &str) -> io::Result<()> {
     out.write_all(format!("{text}\n").as_bytes()).await
-}
-
-/// Where what a node is told comes from.
-#[derive(Debug)]
-enum Commands {
-    /// Its console, a command a line: it ends as the console closes.
-    Console(Lines<BufReader<Stdin>>),
-    /// The system, which only tells it to end.
-    #[cfg(unix)]
-    System { ended: Signal, broken_off: Signal },
-    /// As above.
-    #[cfg(not(unix))]
-    System,
-}
-
-impl Commands {
-    /// Those typed at the node's standard input.
-    fn console() -> Self {
-        Self::Console(BufReader::new(tokio::io::stdin()).lines())
-    }
-
-    /// None but to end.
-    ///
-    /// # Errors
-    ///
-    /// When the system cannot tell the node so.
-    #[cfg_attr(
-        not(unix),
-        expect(clippy::unnecessary_wraps, reason = "other systems may refuse")
-    )]
-    fn none() -> io::Result<Self> {
-        #[cfg(unix)]
-        let system = Self::System {
-            ended: signal(SignalKind::terminate())?,
-            broken_off: signal(SignalKind::interrupt())?,
-        };
-        #[cfg(not(unix))]
-        let system = Self::System;
-        Ok(system)
-    }
-
-    /// The next command, or `None` once the node is to end. A call dropped
-    /// before it answers takes nothing.
-    ///
-    /// # Errors
-    ///
-    /// When the console cannot be read.
-    async fn next(&mut self) -> io::Result<Option<String>> {
-        match self {
-            Self::Console(lines) => lines.next_line().await,
-            #[cfg(unix)]
-            Self::System { ended, broken_off } => {
-                let _told = tokio::select! {
-                    told = ended.recv() => told,
-                    told = broken_off.recv() => told,
-                };
-                Ok(None)
-            }
-            #[cfg(not(unix))]
-            Self::System => tokio::signal::ctrl_c().await.map(|()| None),
-        }
-    }
 }
 
 /// What keeps a node serving: peers and clients over QUIC, and Redis

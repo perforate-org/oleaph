@@ -24,6 +24,8 @@ pub mod key;
 pub mod moment;
 pub mod program;
 pub mod recovery;
+pub mod replay;
+pub mod rewinding;
 mod sealed;
 
 pub use sealed::Resealed;

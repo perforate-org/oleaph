@@ -26,9 +26,9 @@ use tokio::sync::mpsc;
 use super::{AHEAD, Lines, lasting, ticked};
 use crate::args::seating::Seating;
 use crate::charter::Committees;
-use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
 use crate::charter::lineage::{Adoption, Removed};
+use crate::charter::past::chronicle::{Chronicle, Untold};
 use crate::charter::votes::Votes;
 use crate::chores::archive::unsent;
 

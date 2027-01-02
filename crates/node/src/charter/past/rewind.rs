@@ -27,10 +27,10 @@ use oleaph_raft::{Archive, Broken, Held};
 use oleaph_shard::{ShardId, SpaceId};
 
 use crate::NodeError;
-use crate::args::Rewinding;
+use crate::args::archival::rewinding::Rewinding;
 use crate::charter::bodies::Uncarried;
-use crate::charter::chronicle::{Chronicle, Told, Untold};
 use crate::charter::founding;
+use crate::charter::past::chronicle::{Chronicle, Told, Untold};
 
 /// Why a space was not taken back to a moment.
 #[derive(Debug, thiserror::Error)]
@@ -247,7 +247,7 @@ mod tests {
     use oleaph_shard::ShardId;
 
     use super::{Gaps, Unwound};
-    use crate::charter::chronicle::Untold;
+    use crate::charter::past::chronicle::Untold;
 
     #[test]
     fn a_space_that_is_not_whole_says_which_shards_were_not_shown() {

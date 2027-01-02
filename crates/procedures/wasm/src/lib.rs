@@ -192,10 +192,12 @@ impl Wasm {
         let Some(working) = working else {
             return Ran::Refused(Refused::NoProcedures);
         };
-        let (answered, work) = match served((working, None), (&mailbox, session, call), fuel) {
-            Ok(Ok(worked)) => worked,
-            Ok(Err(error)) => return stopped(error, session),
-            Err(stopped) => return stopped,
+        let worked = unhurried(|| served((working, None), (&mailbox, &mut *session, call), fuel));
+        let (answered, work) = match worked {
+            Ok(Ok(Ok(worked))) => worked,
+            Ok(Ok(Err(error))) => return stopped(error, session),
+            Ok(Err(stopped)) => return stopped,
+            Err(refused) => return Ran::Refused(refused),
         };
         session.ran(work.burned(), printed.take());
         if let Err(out) = within(session.burned(), fuel) {
@@ -261,6 +263,19 @@ impl Wasm {
     }
 }
 
+/// Does `work`, which polls what runs until it waits on nothing, outside the
+/// budget by which Tokio has a task rest. A channel between the host and what
+/// runs would otherwise say that it has nothing yet, once the task that
+/// applies the calls has received much, and the call would fail for what ran
+/// before it: not on every replica.
+fn unhurried<R>(work: impl FnOnce() -> R) -> Result<R, Refused> {
+    let working = tokio::task::unconstrained(async { work() });
+    match pin!(working).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(done) => Ok(done),
+        Poll::Pending => Err(Refused::Stalled),
+    }
+}
+
 /// Does `work` in `store` with `fuel`: what it came to, and the fuel it
 /// burned, whatever it came to (fuel only goes down).
 fn metered<T, R>(
@@ -269,7 +284,7 @@ fn metered<T, R>(
     work: impl FnOnce(&mut Store<T>) -> R,
 ) -> Result<(R, u64), Refused> {
     store.set_fuel(fuel).map_err(|_| Refused::Unmetered)?;
-    let done = work(&mut store);
+    let done = unhurried(|| work(&mut store))?;
     let left = store.get_fuel().unwrap_or(0);
     Ok((done, fuel.saturating_sub(left)))
 }
