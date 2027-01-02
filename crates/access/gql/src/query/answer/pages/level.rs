@@ -29,13 +29,6 @@ pub(super) struct Level {
     _lease: Lease,
 }
 
-/// What rows came to at the end.
-pub(super) enum Made {
-    Page(Vec<Row>, Lease),
-    /// More than one page is to tell.
-    Many(Level),
-}
-
 /// What is still to become rows of the answer.
 #[derive(Debug)]
 struct Left {
@@ -119,12 +112,8 @@ impl Level {
         self.reached.with(self.reached.at(), rows)
     }
 
-    /// The next page takes fewer than `count`.
-    pub(super) fn shrink(&mut self, count: usize) {
-        self.size = count.midpoint(0).max(1);
-    }
-
-    /// The next `count` of them came to `rows` at the step after theirs.
+    /// The next `count` of them came to `rows` at the step after theirs. No more
+    /// of them go on together after that.
     pub(super) fn stepped(
         &mut self,
         count: usize,
@@ -132,26 +121,30 @@ impl Level {
         size: NonZeroUsize,
     ) -> Self {
         self.left.taken = self.left.taken.saturating_add(count);
+        self.size = count.max(1);
         let reached = self.reached.with(self.at().saturating_add(1), Vec::new());
         Self::new(Source::Rows(rows), reached, size, lease)
     }
 
-    /// The next `count` of them came to `rows` in the end, after `end` steps.
+    /// The next `count` of them came to `rows` in the end, after `end` steps:
+    /// those of them that one page is to tell, and the rest. Where there is one,
+    /// the next page of these takes fewer.
     pub(super) fn made(
         &mut self,
         count: usize,
-        (rows, lease): (Vec<Row>, Lease),
+        (mut rows, lease): (Vec<Row>, Lease),
         end: usize,
-    ) -> Made {
+    ) -> (Vec<Row>, Option<Self>) {
         self.left.taken = self.left.taken.saturating_add(count);
-        let times = Weigh::weigh_all(&rows).div_ceil(FULL);
-        if times <= 1 || self.at() == end {
-            return Made::Page(rows, lease);
-        }
+        let times = Weigh::weigh_all(&rows).div_ceil(FULL).max(1);
         self.size = part(count, times).get();
         let size = part(rows.len(), times);
-        let reached = self.reached.with(end, Vec::new());
-        Made::Many(Self::new(Source::Rows(rows), reached, size, lease))
+        let rest = rows.split_off(size.get().min(rows.len()));
+        let rest = (!rest.is_empty()).then(|| {
+            let reached = self.reached.with(end, Vec::new());
+            Self::new(Source::Rows(rest), reached, size, lease)
+        });
+        (rows, rest)
     }
 
     /// The last page came to an answer of such a `weight`, and the next is to be
