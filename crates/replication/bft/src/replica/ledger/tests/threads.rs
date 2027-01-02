@@ -1,6 +1,7 @@
 //! A ledger that applies commands together, in several threads, beside one
 //! that applies each as it comes: no one can tell them apart.
 
+use oleaph_levels::Level;
 use std::collections::BTreeSet;
 use std::num::{NonZeroU64, NonZeroUsize};
 
@@ -203,7 +204,11 @@ fn commands_of_keys_gather_unless_one_watches() {
     let sender = Principal::of(&caller().verifying_key());
     let gathers = |mut ledger: Ledger, ask: Ask| {
         let ingress = Ingress::new(Time::new(9), Nonce::new([1; 16]), sender, ask.bytes());
-        let becomes = ledger.take(&ingress, &Asked::of(&ingress), &Grounds::default());
+        let becomes = ledger.take(
+            &ingress,
+            &Asked::of(&ingress, Level::FIRST),
+            &Grounds::default(),
+        );
         matches!(becomes, Ok(Becomes::Gathered))
     };
     assert!(gathers(ledger(1), Ask::Put(1, 1)));

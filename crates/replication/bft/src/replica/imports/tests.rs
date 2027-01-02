@@ -410,7 +410,7 @@ fn a_ruled_shard_takes_no_import() {
             &self,
             _kv: &oleaph_storage::FieldedState,
             _signed: (Principal, Deadline),
-            _command: &[u8],
+            _command: crate::replica::Payload<'_>,
         ) -> Result<Command, crate::Undone<crate::replica::Disallowed>> {
             Err(crate::replica::Disallowed::new("nothing").into())
         }

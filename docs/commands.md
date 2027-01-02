@@ -222,7 +222,7 @@ keep a range on disk alone, or move a range to another space:
 
 | Command | What it does |
 | --- | --- |
-| `committees` | shows the epoch and the members of each `bft` shard here |
+| `committees` | shows the epoch, the [level](bft.md#levels) and the members of each `bft` shard here |
 | `turns` | shows how many of its last turns to lead each member missed |
 | `renew <id>`, `endorse <file>`, `change <file>` | [change a committee](bft.md#change-the-committee) |
 | `replacements <id>`, `replace <id>` | show and replace [members that stopped](bft.md#replacing-members-automatically) |

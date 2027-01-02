@@ -23,6 +23,7 @@ use oleaph_feed::{Followable, Followed, Following, Legible, Looked, Unread};
 use oleaph_graph::Swap;
 use oleaph_idle::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
+use oleaph_levels::Release;
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, FieldedShard, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
@@ -647,6 +648,13 @@ impl<H: Host> Replica<H> {
     /// As [`Consent::endorse`](crate::dag::Consent::endorse).
     pub fn endorse(&self, change: &Change) -> std::result::Result<Endorsement, Rejection> {
         self.holding.consent(|consent| consent.endorse(change))
+    }
+
+    /// The release that `member` said it runs, along with its key for the epoch
+    /// after, if it posted one ([`Replica::renew`]).
+    #[must_use]
+    pub fn runs(&self, member: NodeId) -> Option<Release> {
+        self.holding.consent(|consent| consent.runs(member))
     }
 
     /// Whether the heights this replica applied in its epoch hold its
@@ -1568,7 +1576,7 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn speaks(&self, order: &[u8]) -> bool {
         let foresight = self.intake.foresight();
-        let gist = Order::decode(order).map(Gist::of);
+        let gist = Order::decode(order).map(|order| Gist::of(order, foresight.level()));
         gist.is_ok_and(|gist| foresight.good(&gist, self.host.now()))
     }
 

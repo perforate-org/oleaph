@@ -5,6 +5,7 @@
 //! # a comment
 //! shard <id>
 //! epoch <n>
+//! level raise|lower|settle|hold|resume
 //! member <id> <addr> <transport key> <vote key> <operator>
 //! endorsement <id> <signature>
 //! ```
@@ -13,6 +14,13 @@
 //! epoch `<n>` on, as a [charter](oleaph_charter)'s do, every member
 //! afresh: one left out leaves. The epoch is the one after the epoch the
 //! shard decides in now, which `committees` shows.
+//!
+//! A `level` line has the shard go on by another level, for which the lines must
+//! name the epoch and every member too: `raise` tries the next one, `lower`
+//! goes back to the one before, and `settle` keeps the one tried for good. `renew`
+//! prints `level raise` once every member posted its key with a release that
+//! knows the next level. After `hold`, or `lower`, it does not, until a `raise` or a
+//! `resume`. Without the line the level stays.
 //!
 //! A member goes on under a new vote key: `renew <id>` on any member's
 //! console has all of them post theirs through the shard's blocks, and
@@ -28,7 +36,7 @@
 //! committee decides tells every node where the new members are; a new
 //! member starts with the shard's charter and catches up from the others.
 //!
-//! The endorsements sign the proposal's shard, epoch and members, and
+//! The endorsements sign the proposal's shard, epoch, level and members, and
 //! nothing else of the file: comments and the order of lines are free.
 
 use std::collections::BTreeMap;
@@ -36,12 +44,13 @@ use std::collections::BTreeMap;
 use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Unfit};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::Signature;
+use oleaph_levels::Turn;
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::ShardId;
 
 use super::endorsement_line;
-use oleaph_charter::{Form, Problem, Seats, read_lines, shard_line};
+use oleaph_charter::{Form, Problem, Seats, read_lines, shard_line, turn_line};
 
 /// A committee change and the endorsements gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +89,7 @@ pub enum ProposalError {
 struct Draft {
     shard: Option<ShardId>,
     epoch: Option<Epoch>,
+    turn: Option<Turn>,
     seats: Seats,
     endorsements: BTreeMap<NodeId, Signature>,
 }
@@ -96,6 +106,7 @@ impl Draft {
                     None => Ok(()),
                 }
             }
+            ["level", word] => turn_line(&mut self.turn, word),
             ["member", fields @ ..] => self.seats.take(fields),
             ["endorsement", id, signature] => {
                 endorsement_line(&mut self.endorsements, id, signature)
@@ -112,6 +123,10 @@ impl Draft {
         // The seats name every member's peer, and no one else's.
         let change =
             Change::new(epoch, committee, peers).ok_or(ProposalError::Committee(Unfit::Empty))?;
+        let change = match self.turn {
+            Some(turn) => change.turning(turn),
+            None => change,
+        };
         Ok(Proposal {
             shard,
             change,
@@ -191,8 +206,10 @@ pub fn renewing(replica: &BftReplica) -> Option<String> {
         format!("shard {}", shard.id().get()),
         format!("epoch {}", epoch.get()),
     ];
+    let level = next.turn().map(|turn| format!("level {turn}"));
     Some(
         head.into_iter()
+            .chain(level)
             .chain(members)
             .collect::<Vec<_>>()
             .join("\n"),
@@ -208,6 +225,7 @@ fn line(endorsement: &Endorsement) -> String {
 mod tests {
     use oleaph_bft::{ChangeCertificate, Endorsement, Epoch, Unfit};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_levels::{Pace, Step, Turn};
     use oleaph_raft::NodeId;
     use oleaph_shard::ShardId;
 
@@ -261,6 +279,23 @@ mod tests {
     }
 
     #[test]
+    fn a_proposal_may_have_the_shard_go_on_by_another_level() {
+        let base = format!("shard 40\nepoch 1\n{}\n", member(1, "alice"));
+        let stays = Proposal::parse(&base).unwrap();
+        assert_eq!(stays.change().turn(), None, "without the line");
+        for turn in [
+            Turn::Step(Step::Raise),
+            Turn::Step(Step::Lower),
+            Turn::Step(Step::Settle),
+            Turn::Pace(Pace::Held),
+            Turn::Pace(Pace::ByItself),
+        ] {
+            let told = Proposal::parse(&format!("{base}level {turn}\n")).unwrap();
+            assert_eq!(told.change(), &stays.change().clone().turning(turn));
+        }
+    }
+
+    #[test]
     fn a_bad_proposal_says_what_is_wrong() {
         let line = |line, problem| Err(ProposalError::Line { line, problem });
         let signature = secret(1)
@@ -270,6 +305,11 @@ mod tests {
         let cases = [
             ("epoch x".to_owned(), line(1, Problem::Unreadable)),
             ("epoch 1\nepoch 2".to_owned(), line(2, Problem::SecondEpoch)),
+            ("level 2".to_owned(), line(1, Problem::Unreadable)),
+            (
+                "level raise\nlevel hold".to_owned(),
+                line(2, Problem::SecondLevel),
+            ),
             (
                 "space 7 ledger".to_owned(),
                 line(1, Problem::Unknown(Form::Proposal)),

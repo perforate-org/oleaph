@@ -1115,7 +1115,7 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
     let mut console = Console::start(&args, dir.path());
     let committee = console.ask("committees", 2);
     assert!(
-        committee.starts_with("s40 epoch 0\nvoter 1 127.0.0.1:1"),
+        committee.starts_with("s40 epoch 0, level 1\nvoter 1 127.0.0.1:1"),
         "{committee}"
     );
 
@@ -1151,7 +1151,12 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
         "ok: s40 goes on in epoch 1",
         "made"
     );
-    let _committee = ask_for(&mut console, "committees", 2, "s40 epoch 1\nvoter 1");
+    let _committee = ask_for(
+        &mut console,
+        "committees",
+        2,
+        "s40 epoch 1, level 1\nvoter 1",
+    );
     assert_eq!(
         console.ask(&format!("endorse {file}"), 1),
         "error: a change to epoch 1 from epoch 1",

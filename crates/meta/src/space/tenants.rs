@@ -78,8 +78,8 @@ use std::io;
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Admit, Burden, Consented, Disallowed, Errand, Fault, Move, Proofs, Rejection, Residence, Rules,
-    Succession, Tenancy, Tenant, Undone, Writers, second_of,
+    Admit, Burden, Consented, Disallowed, Errand, Fault, Move, Payload, Proofs, Rejection,
+    Residence, Rules, Succession, Tenancy, Tenant, Undone, Writers, second_of,
 };
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
@@ -1290,9 +1290,9 @@ impl Rules for Tenants {
         &self,
         kv: &FieldedState,
         (sender, now): (Principal, Deadline),
-        command: &[u8],
+        command: Payload<'_>,
     ) -> Result<Command, Undone<Disallowed>> {
-        told(asked(command).and_then(|ask| self.answer(kv, (sender, now), ask)))
+        told(asked(command.bytes()).and_then(|ask| self.answer(kv, (sender, now), ask)))
     }
 
     /// Which spaces there are, whose each is and where: whoever looks for
@@ -1350,11 +1350,12 @@ mod tests {
     use std::net::SocketAddr;
 
     use oleaph_bft::{
-        Committee, Domain, Epoch, Errand, Rules as _, Tenancy, Tenant, Undone, Vouchers, Writers,
-        second_of,
+        Committee, Domain, Epoch, Errand, Payload, Rules as _, Tenancy, Tenant, Undone, Vouchers,
+        Writers, second_of,
     };
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{NodeSecret, Principal};
+    use oleaph_levels::Level;
     use oleaph_shard::ShardId;
     use oleaph_storage::{Deadline, FieldedState, Span, Version};
 
@@ -1391,7 +1392,11 @@ mod tests {
     /// The same, of the directory of these `rules`.
     fn ask_of(rules: &Tenants, kv: &mut FieldedState, sender: &str, ask: &Ask) -> String {
         let bytes = ask.to_bytes().unwrap();
-        match rules.read(kv, (principal(sender), NOW), &bytes) {
+        match rules.read(
+            kv,
+            (principal(sender), NOW),
+            Payload::new(Level::FIRST, &bytes),
+        ) {
             Ok(command) => {
                 let version = Version::new(kv.version().get().strict_add(1));
                 let _outcome = kv.apply(version, command).unwrap();
@@ -1614,7 +1619,11 @@ mod tests {
         assert_eq!(strange.pop(), Some(0), "for all");
         strange.push(2);
         for bytes in [vec![], vec![9], long, strange] {
-            let read = rules.read(&directory(), (principal("sam"), Deadline::ZERO), &bytes);
+            let read = rules.read(
+                &directory(),
+                (principal("sam"), Deadline::ZERO),
+                Payload::new(Level::FIRST, &bytes),
+            );
             assert!(read.is_err(), "{bytes:?}");
         }
     }

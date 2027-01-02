@@ -17,8 +17,8 @@ use futures_util::{StreamExt as _, stream};
 use oleaph_bft::dag::{Config, Keyring, Restart, Voter};
 use oleaph_bft::{
     Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Epoch, Granted,
-    Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Rules, Setting, SignedIngress,
-    Tenure, Terms, Undone, Vouchers,
+    Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Payload, Peers, Rules, Setting,
+    SignedIngress, Tenure, Terms, Undone, Vouchers,
 };
 use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Signer, Status, Time as _};
 use oleaph_codec::Reader;
@@ -27,7 +27,6 @@ use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_letters::{Bag, Carried, Carrier, Coming, Mail};
-use oleaph_levels::Level;
 use oleaph_net::{
     Asker, BftReplica, Birth, Endpoint, Logging, Quic, Replicas, Server, Steer, Steered, Store,
     Taken, Tidings, Wall, Wiring,
@@ -445,9 +444,9 @@ impl Rules for Welcome {
         &self,
         _kv: &FieldedState,
         _signed: (Principal, Deadline),
-        command: &[u8],
+        command: Payload<'_>,
     ) -> Result<Command, Undone<Disallowed>> {
-        Ok(Command::decode(Level::FIRST, command).map_err(Disallowed::new)?)
+        Ok(command.command().map_err(Disallowed::new)?)
     }
 
     fn shows(

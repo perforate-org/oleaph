@@ -3,19 +3,23 @@
 //!
 //! The node that leads the meta shard records the first course, and raises the
 //! level once every node knows the next one and waited
-//! [`PATIENCE`](oleaph_meta::PATIENCE), unless the operator holds it. Each node
+//! [`PATIENCE`], unless the operator holds it. Each node
 //! has the shards that it leads take the last course, and writes an image of
 //! each of its replicas that took one: only then can the node go back to the
 //! release before, after the level went back.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::SystemTime;
 
+use oleaph_bft::{Running, Time};
 use oleaph_consensus::{Duty, NodeId, Replicated as _};
-use oleaph_levels::Course;
-use oleaph_meta::{Heading, Meta, MetaError, Registry};
+use oleaph_levels::{Course, Release};
+use oleaph_meta::{Heading, Meta, MetaError, PATIENCE, Registry};
 use oleaph_net::{Quic, Replica, Store};
+use oleaph_release as release;
 use oleaph_shard::ShardId;
+use oleaph_vault::Directory;
 
 /// The course that a shard begins on which starts now, as `registry` records it.
 ///
@@ -25,6 +29,19 @@ use oleaph_shard::ShardId;
 pub fn course(registry: &Registry, meta: &Replica) -> Course {
     let heading = registry.heading();
     heading.map_or_else(|| meta.course(), |heading| heading.course())
+}
+
+/// How a node with the directory `dir` runs its release.
+///
+/// It tells the others of it once it ran that for a while, as they may raise the
+/// level of a BFT shard then, and no node goes back to the release before after
+/// that. Where the directory does not tell since when, it counts from now.
+#[must_use]
+pub fn running(dir: &Path) -> Running {
+    let since = release::since(&Directory::new(dir.to_owned()));
+    let since = since.ok().flatten().unwrap_or_else(SystemTime::now);
+    let from = since.checked_add(PATIENCE).unwrap_or(since);
+    Running::new(Release::OURS).told_from(Time::of(from))
 }
 
 /// A round: what is left undone is done on the next one.
@@ -91,12 +108,11 @@ pub(crate) fn members(meta: &Replica) -> BTreeSet<NodeId> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Duration;
 
     use oleaph_crypto::NodeSecret;
-    use oleaph_levels::{Release, Step};
-    use oleaph_meta::{Announcement, Known, PATIENCE, Placement, Reported};
+    use oleaph_levels::Step;
+    use oleaph_meta::{Announcement, Known, Placement, Reported};
     use oleaph_net::{Endpoint, Server};
     use oleaph_raft::{Member, Settings};
     use oleaph_storage::{Command, WriteBatch};
@@ -137,6 +153,18 @@ mod tests {
             let _put = meta.propose(put).await.unwrap();
         }
         panic!("a shard never took {heading:?}");
+    }
+
+    #[test]
+    fn a_node_tells_of_its_release_a_day_after_it_first_ran_that() {
+        let root = tempfile::tempdir().unwrap();
+        let files = Directory::new(root.path().to_owned());
+        release::claim(&files, || Ok(false)).unwrap();
+        let since = release::since(&files).unwrap().unwrap();
+        let day = Duration::from_secs(24 * 60 * 60);
+        let told = Running::new(Release::OURS).told_from(Time::of(since + day));
+        assert_eq!(running(root.path()), told);
+        assert_eq!(running(root.path()), told, "nor later if it starts again");
     }
 
     //= docs/cluster.md#levels

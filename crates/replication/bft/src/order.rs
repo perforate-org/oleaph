@@ -29,7 +29,7 @@ pub use conveyance::Conveyance;
 pub(crate) use conveyance::Passing;
 pub use division::Division;
 pub use docket::Docket;
-pub(crate) use docket::{Asked, Gist, Illegible};
+pub(crate) use docket::{Asked, Gist, Illegible, Legend};
 pub(crate) use drawing::{Drawing, Drew};
 pub use founding::Founding;
 pub use reshaping::{Consented, Reshaping};
@@ -1237,7 +1237,12 @@ mod orders {
         assert!(Order::names_change(&change.encode()));
         assert!(!Order::names_change(&Order::Tick.encode()));
         assert!(!Order::names_change(&[]));
-        let next = NextKey::sign(&key(1), DOMAIN, NodeId::new(1), (Tenure::Next, &key(5)));
+        let next = NextKey::sign(
+            &key(1),
+            DOMAIN,
+            (NodeId::new(1), oleaph_levels::Release::OURS),
+            (Tenure::Next, &key(5)),
+        );
         let next = Order::Next(next);
         assert_eq!(Order::decode(&next.encode()), Ok(next.clone()), "next key");
         for order in [change, next] {

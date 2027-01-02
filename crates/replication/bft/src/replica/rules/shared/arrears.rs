@@ -129,7 +129,9 @@ fn last(kv: &FieldedState) -> Result<Option<Tenant>, Undone<Disallowed>> {
 
 #[cfg(test)]
 mod tests {
+    use crate::replica::Payload;
     use oleaph_crypto::Principal;
+    use oleaph_levels::Level;
     use oleaph_shard::ShardId;
     use oleaph_storage::{Barred, Command, Deadline, FieldedState, Outcome, Version, WriteBatch};
     use proptest::prelude::*;
@@ -196,7 +198,11 @@ mod tests {
         (rules, sender, second): (Shared, &str, u64),
         command: &[u8],
     ) -> Option<(String, Outcome)> {
-        match rules.read(kv, (principal(sender), at(second)), command) {
+        match rules.read(
+            kv,
+            (principal(sender), at(second)),
+            Payload::new(Level::FIRST, command),
+        ) {
             Ok(command) => {
                 apply(kv, command);
                 None

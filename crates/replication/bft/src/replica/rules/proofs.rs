@@ -1,6 +1,7 @@
 //! What other shards hold, as the proofs that come with a command show it.
 
 use oleaph_crypto::merkle::Digest;
+use oleaph_levels::Level;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Version, Window};
 
@@ -51,6 +52,12 @@ impl<'order> Proofs<'order> {
     #[must_use]
     pub fn heir(&self, shard: ShardId) -> Option<Heir> {
         self.terms.heir(shard)
+    }
+
+    /// The level by which the shard they are shown to does commands.
+    #[must_use]
+    pub const fn level(&self) -> Level {
+        self.terms.course().level()
     }
 
     /// Whether none came.
