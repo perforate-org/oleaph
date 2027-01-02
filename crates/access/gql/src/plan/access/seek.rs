@@ -80,8 +80,7 @@ fn within(
         for list in step.within() {
             *list = within(std::mem::take(list), indexes, began, goes_on);
         }
-        let mut then = held.clone();
-        step.holds(&mut then);
+        let filled = step.filled();
         if let Step::Scan(slot, listed) = step {
             let access = clues.access(slot, listed);
             if let Access::Worded(score) = &access {
@@ -105,7 +104,7 @@ fn within(
         } else {
             out.push(step);
         }
-        held = then;
+        filled.apply(&mut held);
     }
     out
 }

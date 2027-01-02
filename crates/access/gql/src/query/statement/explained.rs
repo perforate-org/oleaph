@@ -26,7 +26,7 @@ use crate::plan::expr::{Expr, Fold};
 use crate::plan::looking::{
     Alike, Candidates, Closest, Counts, Labeled, Lookup, Nearest, Nearness, Onward,
 };
-use crate::plan::lower::Purpose;
+use crate::plan::lower::{Purpose, Refused};
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
 use crate::plan::{
@@ -65,6 +65,9 @@ pub enum Telling {
 }
 
 impl Explained {
+    /// How many steps are told of at most.
+    const MOST_STEPS: usize = 2048;
+
     /// What `parsed` does by the names in `catalog`, with the values of
     /// `parameters`.
     ///
@@ -82,6 +85,10 @@ impl Explained {
             Purpose::Read(parsed.ending())
         };
         match parsed.answered(purpose, catalog, parameters) {
+            // Each step is told of within the one after it.
+            Ok((lowered, _)) if Step::count(&lowered.plan.steps) > Self::MOST_STEPS => {
+                Err(Refused::TooLong(Self::MOST_STEPS).into())
+            }
             Ok((lowered, _)) => Ok(Self::plan(&lowered.plan, catalog)),
             Err(Unfit::System(query)) => Ok(Self::system(&query)),
             Err(unfit) => Err(unfit),

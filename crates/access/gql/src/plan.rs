@@ -712,6 +712,24 @@ pub(crate) struct Sets {
     pub each: Vec<BTreeSet<usize>>,
 }
 
+/// The places that rows have something in after a step.
+enum Filled {
+    /// These alone.
+    Alone(BTreeSet<Slot>),
+    /// These, and those that they had something in before it.
+    Too(Vec<Slot>),
+}
+
+impl Filled {
+    /// Has `held`, the places before the step, be those after it.
+    fn apply(self, held: &mut BTreeSet<Slot>) {
+        match self {
+            Self::Alone(slots) => *held = slots,
+            Self::Too(slots) => held.extend(slots),
+        }
+    }
+}
+
 /// One thing a query does to its rows.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -953,6 +971,12 @@ impl Step {
         }
     }
 
+    /// How many `steps` there are, with those within them.
+    pub(crate) fn count(steps: &[Self]) -> usize {
+        let within = steps.iter().flat_map(Self::lists).map(Self::count);
+        within.fold(steps.len(), usize::saturating_add)
+    }
+
     /// The steps within it, as [`Self::within`].
     fn lists(&self) -> Vec<&[Self]> {
         match self {
@@ -1110,12 +1134,17 @@ impl Step {
     /// Has `held`, the places that the rows before it have something in, be those
     /// of the rows after it, but for what a branch of it finds.
     fn holds(&self, held: &mut BTreeSet<Slot>) {
+        self.filled().apply(held);
+    }
+
+    /// What it does to the places that the rows before it have something in.
+    fn filled(&self) -> Filled {
         if let Self::Project(columns, _) = self {
-            *held = columns.iter().map(|(slot, _)| *slot).collect();
+            Filled::Alone(columns.iter().map(|(slot, _)| *slot).collect())
         } else if let Self::Combine { columns, .. } = self {
-            *held = columns.iter().map(|(here, _)| *here).collect();
+            Filled::Alone(columns.iter().map(|(here, _)| *here).collect())
         } else {
-            held.extend(self.places());
+            Filled::Too(self.places())
         }
     }
 

@@ -107,3 +107,13 @@ fn a_parameter_is_known_where_the_condition_of_an_index_asks_for_it() {
     let told = asked.explained_for("SELECT id FROM person WHERE now() IS NULL", &now);
     assert!(told.contains("(CURRENT_TIMESTAMP)"), "{told}");
 }
+
+#[test]
+fn rows_to_add_are_no_steps_of_their_own() {
+    let mut asked = asked();
+    let rows: Vec<_> = (0..2_000).map(|n| format!("({n}, 'x')")).collect();
+    let insert = format!("INSERT INTO city (id, name) VALUES {}", rows.join(", "));
+    let told = asked.explained(&insert);
+    assert!(told.lines().count() < 10, "{} lines", told.lines().count());
+    asked.changes(&insert);
+}

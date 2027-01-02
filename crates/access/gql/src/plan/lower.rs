@@ -102,6 +102,9 @@ pub enum Refused {
     /// It says when something is checked that is not there or never waits.
     #[error(transparent)]
     Untimed(Untimed),
+    /// It has more steps than are told of.
+    #[error("EXPLAIN tells of a query of at most {0} steps")]
+    TooLong(usize),
 }
 
 impl Refused {
