@@ -69,3 +69,19 @@ impl Claims {
         overlays.iter().map(load).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Claims;
+
+    #[test]
+    fn a_claim_goes_once_its_merge_is_over() {
+        let mut claims = Claims::default();
+        let [first, second] = [(); 2].map(|()| claims.claim(&[]));
+        assert_eq!(claims.0.len(), 2, "both are under way");
+        drop(first);
+        let third = claims.claim(&[]);
+        assert_eq!(claims.0.len(), 2);
+        drop((second, third));
+    }
+}

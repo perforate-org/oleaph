@@ -632,6 +632,8 @@ fn what_a_follower_let_go_since_its_snapshot_takes_its_room_too() {
     assert!(shed.core.log.tail().is_empty());
     exchange(&mut cluster, 30..50, &[1, 2, 3]);
     assert_eq!(last(&cluster, 2), took);
+    let full = &cluster.replicas[&node(2)].core;
+    assert!(full.grew() >= room, "{} bytes", full.grew());
 }
 
 #[test]

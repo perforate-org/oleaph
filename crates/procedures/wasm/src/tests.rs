@@ -1429,3 +1429,16 @@ fn only_a_component_within_its_spaces_sizes_is_admitted() {
         "the guest is larger than a kilobyte"
     );
 }
+
+/// Replicas of one shard run an app alike only on one release of the engine, so
+/// it is one that is mended for two years: every twelfth.
+#[test]
+fn apps_run_on_an_engine_that_is_mended_for_long() {
+    let locked = include_str!("../../../../Cargo.lock");
+    let (_, engine) = locked
+        .split_once("name = \"wasmtime\"\nversion = \"")
+        .unwrap();
+    let (major, _) = engine.split_once('.').unwrap();
+    let major: u32 = major.parse().unwrap();
+    assert_eq!(major % 12, 0, "{major}");
+}

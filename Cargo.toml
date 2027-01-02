@@ -174,11 +174,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "5014
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `opencypher` reads queries
 # that are in Cypher. `gleaph` adds what neither has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "1216a0f925d8ad84f9029938aaf7d475b0858e22", default-features = false, features = ["opencypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "1216a0f925d8ad84f9029938aaf7d475b0858e22", default-features = false, features = ["cypher", "zones", "languages"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "1216a0f925d8ad84f9029938aaf7d475b0858e22", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "1a47f439b52507dc316c35ef2873a1fbdb9121fa", default-features = false, features = ["opencypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "1a47f439b52507dc316c35ef2873a1fbdb9121fa", default-features = false, features = ["cypher", "zones", "languages"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "1a47f439b52507dc316c35ef2873a1fbdb9121fa", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "1216a0f925d8ad84f9029938aaf7d475b0858e22", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "1a47f439b52507dc316c35ef2873a1fbdb9121fa", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "23f3da8844d208343362e34ddf9fd0518b231067", default-features = false, features = ["std"] }
 leb128fmt = "0.1"
@@ -271,13 +271,18 @@ indexmap = "2.12"
 base64 = "0.22"
 data-encoding = "2.11"
 mlua = { version = "0.12", features = ["lua51", "vendored"] }
-wasmtime = { version = "51.0.2", default-features = false, features = ["async", "component-model", "cranelift", "parallel-compilation", "pooling-allocator", "runtime", "std"] }
-wasm-encoder = { version = "0.263.0", default-features = false }
-wasmparser = { version = "0.263.0", default-features = false, features = ["component-model", "simd", "std", "validate"] }
+# The release that is mended for two years: one is, of every twelve
+# (https://docs.wasmtime.dev/stability-release.html). Another may count fuel in
+# another way, which the replicas of a shard have to do alike, so the next comes
+# with a level of its own (`oleaph-levels`), not with an update. `wasm-encoder` and
+# `wasmparser` are those that it is built with.
+wasmtime = { version = "48.0.12", default-features = false, features = ["async", "component-model", "cranelift", "parallel-compilation", "pooling-allocator", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.12", default-features = false, features = ["p2"] }
+wasmtime-wasi-http = { version = "48.0.12", default-features = false, features = ["p2"] }
+wasm-encoder = { version = "0.254.2", default-features = false }
+wasmparser = { version = "0.254.2", default-features = false, features = ["component-model", "features", "simd", "std", "validate"] }
 # Wasm as text, which tests write.
 wat = "1.263.0"
-wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p2"] }
-wasmtime-wasi-http = { version = "51.0.2", default-features = false, features = ["p2"] }
 http = "1"
 rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
 # Reed-Solomon codes, which `oleaph-pieces` is measured against.

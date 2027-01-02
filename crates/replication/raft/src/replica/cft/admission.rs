@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
+use crate::proposal::Proposal;
+
 /// The longest a command waits: whoever sent it gives up on it after a while, so
 /// it is taken then all the same.
 const LONGEST: Duration = Duration::from_secs(1);
@@ -18,14 +20,22 @@ pub(super) struct Admitting {
 }
 
 impl Admitting {
-    /// How long a command of `bytes` that came at `now` waits, where the replica
-    /// takes `allowed` bytes a second, if that is bounded.
+    /// How long `proposal`, which came at `now`, waits, if it does, where the
+    /// replica takes `allowed` bytes a second, if that is bounded. What others
+    /// wait for does not wait.
     pub(super) fn wait(
         &self,
         now: Duration,
-        bytes: usize,
+        proposal: &Proposal,
         allowed: Option<NonZeroU64>,
-    ) -> Duration {
+    ) -> Option<Duration> {
+        let load = proposal.load().filter(|_| !proposal.releases());
+        let (bytes, _) = load?;
+        Some(self.after(now, bytes, allowed)).filter(|wait| !wait.is_zero())
+    }
+
+    /// How long a command of `bytes` waits.
+    fn after(&self, now: Duration, bytes: usize, allowed: Option<NonZeroU64>) -> Duration {
         let Some(allowed) = allowed else {
             return Duration::ZERO;
         };
@@ -48,19 +58,35 @@ mod tests {
     use std::num::NonZeroU64;
     use std::time::Duration;
 
+    use oleaph_storage::{Command, Deadline, WriteBatch};
+
     use super::{Admitting, LONGEST};
+    use crate::proposal::Proposal;
+
+    #[test]
+    fn what_others_wait_for_does_not_wait() {
+        let admitting = Admitting::default();
+        let proposed = |command| Proposal::new(command, Deadline::ZERO).unwrap();
+        let write = proposed(Command::Kv(WriteBatch::new().put("k", "v")));
+        let tick = proposed(Command::Tick);
+        let wait = |proposal| admitting.wait(Duration::ZERO, proposal, NonZeroU64::new(1));
+        assert_eq!(wait(&write), None, "nothing was before it");
+        assert_eq!(wait(&write), Some(LONGEST));
+        assert_eq!(wait(&tick), None);
+        assert_eq!(admitting.wait(Duration::ZERO, &write, None), None);
+    }
 
     #[test]
     fn commands_are_taken_as_fast_as_allowed() {
         let admitting = Admitting::default();
         let at = Duration::from_millis;
         let allowed = NonZeroU64::new(1000);
-        let wait = |now, bytes| admitting.wait(at(now), bytes, allowed);
+        let wait = |now, bytes| admitting.after(at(now), bytes, allowed);
         assert_eq!(wait(5_000, 100), at(0), "nothing was before it");
         assert_eq!(wait(5_000, 200), at(100));
         assert_eq!(wait(5_050, 50), at(250), "after both");
         assert_eq!(wait(9_000, 100), at(0), "time passed");
-        assert_eq!(admitting.wait(at(9_000), 1 << 30, None), at(0), "no bound");
+        assert_eq!(admitting.after(at(9_000), 1 << 30, None), at(0), "no bound");
         assert_eq!(wait(9_000, 100), at(100), "which counts for nothing");
     }
 
@@ -68,7 +94,7 @@ mod tests {
     fn no_command_waits_longer_than_its_sender_might() {
         let admitting = Admitting::default();
         let allowed = NonZeroU64::new(1);
-        let waits = [(); 3].map(|()| admitting.wait(Duration::ZERO, 100, allowed));
+        let waits = [(); 3].map(|()| admitting.after(Duration::ZERO, 100, allowed));
         assert_eq!(waits, [Duration::ZERO, LONGEST, LONGEST]);
     }
 }

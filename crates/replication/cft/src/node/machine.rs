@@ -190,7 +190,7 @@ const HALVINGS: u32 = 5;
 
 /// How far a replica's disk is behind what it is told, in thousandths of what
 /// it can bear.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Strain(u32);
 
 impl Strain {

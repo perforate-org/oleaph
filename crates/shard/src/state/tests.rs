@@ -146,32 +146,53 @@ fn merging(machine: &RefCell<Machine<ShardStateOn<AnyMedium>>>) -> Option<oleaph
     machine.borrow_mut().0.merging()
 }
 
-/// The files its checkpoints leave are merged, and those merged go.
-#[test]
-fn a_state_in_pages_cut_often_keeps_few_files() {
+fn merge_all(machine: &RefCell<Machine<ShardStateOn<AnyMedium>>>) {
+    while let Some(merging) = merging(machine) {
+        let merged = merging.write_while(&|| Ok(())).unwrap();
+        ShardStateOn::merged(|| machine.borrow_mut(), merged).unwrap();
+    }
+}
+
+/// Has `machine` keep a key more as `version`, and a checkpoint of it.
+fn put_and_cut(machine: &RefCell<Machine<ShardStateOn<AnyMedium>>>, version: u64) {
+    let put = put(&format!("key {version}"));
+    let applied = machine.borrow_mut().0.apply(Version::new(version), put);
+    let _put = applied.unwrap();
+    let took = |_: &Machine<ShardStateOn<AnyMedium>>| Some(((), Vec::new()));
+    let cut = ShardStateOn::cut(|| machine.borrow_mut(), took);
+    let ((), taken) = cut.unwrap().unwrap();
+    assert!(matches!(taken, Taken::Checkpoint(_)), "{taken:?}");
+}
+
+/// A machine that holds nothing, in pages in `dir`.
+fn in_pages(dir: &Path) -> RefCell<Machine<ShardStateOn<AnyMedium>>> {
     let empty = ShardState::default();
     let kv = empty.kv().clone().into_medium();
     let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(empty.shard().clone(), kv);
+    to_pages(&mut any, dir);
+    RefCell::new(Machine(any))
+}
+
+#[test]
+fn a_state_in_pages_tells_how_far_its_merges_are_behind() {
     let dir = tempfile::tempdir().unwrap();
-    to_pages(&mut any, dir.path());
-    let machine = RefCell::new(Machine(any));
+    let machine = in_pages(dir.path());
+    (1..=40).for_each(|version| put_and_cut(&machine, version));
+    let strain = machine.borrow_mut().0.strain();
+    assert!(strain > 500, "{strain} of 40 files, where 24 are many");
+    merge_all(&machine);
+    assert_eq!(machine.borrow_mut().0.strain(), 0);
+}
+
+/// The files its checkpoints leave are merged, and those merged go.
+#[test]
+fn a_state_in_pages_cut_often_keeps_few_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = in_pages(dir.path());
     let mut most = 0;
     for version in 1..=40 {
-        let key = format!("key {version}");
-        let applied = machine
-            .borrow_mut()
-            .0
-            .apply(Version::new(version), put(&key));
-        let _put = applied.unwrap();
-        let took = |_: &Machine<ShardStateOn<AnyMedium>>| Some(((), Vec::new()));
-        let cut = ShardStateOn::cut(|| machine.borrow_mut(), took);
-        let ((), taken) = cut.unwrap().unwrap();
-        assert!(matches!(taken, Taken::Checkpoint(_)), "{taken:?}");
-        drop(taken);
-        while let Some(merging) = merging(&machine) {
-            let merged = merging.write_while(&|| Ok(())).unwrap();
-            ShardStateOn::merged(|| machine.borrow_mut(), merged).unwrap();
-        }
+        put_and_cut(&machine, version);
+        merge_all(&machine);
         most = most.max(files(dir.path()));
     }
     assert!(most < 20, "{most} files");

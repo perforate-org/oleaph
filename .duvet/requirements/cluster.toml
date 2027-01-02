@@ -250,6 +250,10 @@ target = "docs/cluster.md#disk"
 quote = "A shard that nobody writes to gives back what its log does not need"
 
 [[spec]]
+target = "docs/cluster.md#when-disks-are-slower-than-writes"
+quote = "once the disks of most of its replicas are behind with that, its leader takes writes more slowly."
+
+[[spec]]
 target = "docs/cluster.md#clients"
 quote = "A trusted client can read everything the node holds, but cannot take part in consensus."
 

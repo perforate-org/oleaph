@@ -270,6 +270,14 @@ lately stay on disk alone. They come back as they are read.
 - To keep a range of a `cft` space on disk alone whatever room there is, [move it to
   pages](commands.md#move-keys).
 
+### When disks are slower than writes
+
+What a shard wrote lately stays in memory until the disk holds it in the files of its keys. In a
+`cft` space, once the disks of most of its replicas are behind with that, its leader takes writes
+more slowly. Writes then wait a little longer each, and the memory of the nodes stays within bounds.
+So it does while its own disk is behind. Another slow disk among three slows nobody down: its
+replica takes less at a time, and catches up later.
+
 ## Disk
 
 A node compresses what it keeps on disk. Text and JSON take a fraction of their size there. Random

@@ -285,8 +285,32 @@ one that reads a table that is not there is refused at once. Where a variable an
 query have the same name, the column is meant.
 
 Steps may declare variables and give them values, choose by `IF` and `CASE`, read a row with
-`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. Loops and `EXCEPTION` are not supported
-yet, and only the functions of [triggers `AFTER` a statement](#triggers) may write.
+`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. `EXCEPTION` is not supported yet, and
+only the functions of [triggers `AFTER` a statement](#triggers) may write.
+
+The steps of a loop are taken again and again: those of `LOOP` until one of them says `EXIT`, those
+of `WHILE` as long as its condition is true, and those of `FOR` and `FOREACH` for each number, row or
+entry of an array.
+
+```sql
+CREATE FUNCTION path(start INT) RETURNS TEXT LANGUAGE plpgsql AS $$
+DECLARE
+  said TEXT := '';
+  who RECORD;
+BEGIN
+  FOR who IN SELECT name FROM person WHERE id >= start ORDER BY id LOOP
+    CONTINUE WHEN who.name IS NULL;
+    said := said || '/' || who.name;
+  END LOOP;
+  RETURN said;
+END $$;
+SELECT path(1);
+```
+
+A loop may go through the rows of a query, and ask others in each of its turns. One that only
+computes asks the graph nothing. One that asks does so once in each turn for all rows that the
+function is called for, so a single query that gives the same answer is faster. A statement is
+refused once its loops have taken ten million turns.
 
 Functions in other languages, `OUT` parameters and procedures are not supported.
 
@@ -354,6 +378,8 @@ One call for all of the rows asks the graph once, and a call for each row asks i
   `RETURNING` has the rows as the statement wrote them.
 - **Triggers may have others called.** What one writes has the triggers of that table called in turn,
   before its next statement. Triggers that have one another called without an end are stopped.
+- **Loops go row by row.** What a trigger does in a loop is done for one row after another, if it
+  writes anything.
 - **They may do what whoever wrote the rows may do.** A trigger does what it does for whoever wrote
   the rows, who has to be allowed that as well.
 

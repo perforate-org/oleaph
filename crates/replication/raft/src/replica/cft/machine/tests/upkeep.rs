@@ -4,6 +4,7 @@ use std::io;
 
 use oleaph_cft::{Kept, Strain, Upkeep};
 
+use super::super::Merge;
 use super::*;
 
 /// A machine in pages that applies some MiB and takes an image, over and over,
@@ -88,10 +89,33 @@ fn a_merge_ends_once_its_replica_stopped() {
 }
 
 #[test]
+fn a_merge_that_cannot_be_put_in_place_is_an_error() {
+    let replica = Replica::new(Keys::InPages);
+    let (machine, upkeep) = piled(&replica);
+    drop(upkeep);
+    let merging = machine.0.write().state.merging().unwrap();
+    let full = |_| Err(io::Error::from(io::ErrorKind::StorageFull).into());
+    let failed = Box::new(Merge::new(merging, full)).run(&|| Ok(()));
+    assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+}
+
+#[test]
 fn a_machine_in_memory_has_nothing_to_keep_up() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 1);
     (0..9).for_each(|key| imaged(&mut machine, key));
     assert!(machine.upkeep().is_none());
     assert_eq!(machine.strain(), Strain::NONE);
+}
+
+#[test]
+fn a_machine_is_strained_while_its_merges_are_behind() {
+    let replica = Replica::new(Keys::InPages);
+    let mut machine = filled(&replica, 1);
+    (0..40).for_each(|key| imaged(&mut machine, key));
+    assert!(
+        machine.strain() > Strain::new(400),
+        "{:?}",
+        machine.strain()
+    );
 }

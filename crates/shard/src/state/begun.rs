@@ -113,3 +113,21 @@ impl BesideKeys {
         (self.head, self.graph)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use oleaph_graph::StoredError;
+    use oleaph_storage::PagesError;
+
+    use super::Unheld;
+
+    #[test]
+    fn what_was_written_is_stale_of_keys_or_of_a_graph() {
+        assert!(Unheld::from(PagesError::Stale).is_stale());
+        assert!(Unheld::from(StoredError::Pages(PagesError::Stale)).is_stale());
+        assert!(!Unheld::from(PagesError::Taken).is_stale());
+        assert!(!Unheld::from(io::Error::other("it is full")).is_stale());
+    }
+}

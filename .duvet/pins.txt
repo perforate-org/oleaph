@@ -152,6 +152,9 @@ cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_
 c2158295d0222477 crates/access/gql/tests/queries/declared/functions/after.rs triggers_have_others_called
 eac64af209d520cf crates/access/gql/tests/queries/declared/functions/after.rs triggers_without_an_end_are_stopped
 19d5d830acd82bf3 crates/access/gql/tests/queries/declared/functions/after.rs what_a_statement_returns_is_what_it_wrote
+478a92c99e7ea249 crates/access/gql/tests/queries/declared/functions/loops.rs a_loop_goes_through_rows_and_asks_for_others
+6dd273e2918c2bfb crates/access/gql/tests/queries/declared/functions/loops.rs a_trigger_does_something_again_and_again
+9d20dbd479a845d2 crates/access/gql/tests/queries/declared/functions/loops.rs loops_go_on_until_they_are_told_to_end
 1cede0084e423a35 crates/access/gql/tests/queries/declared/functions/rows.rs the_rows_of_a_table_need_that
 232c037eb2b32102 crates/access/gql/tests/queries/declared/functions/steps.rs a_call_is_what_the_steps_come_to
 3b87f83402274583 crates/access/gql/tests/queries/declared/functions/steps.rs what_a_function_raises_fails_the_statement_where_it_is_reached
@@ -794,6 +797,7 @@ ebc8f8c3679d08d2 crates/replication/cft/src/core/tests/fast.rs random_runs_with_
 98726067a835f8af crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
+777d602eae4bab75 crates/replication/cft/src/node/tests/keeping.rs a_leader_slows_down_while_a_quorum_is_behind
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
 332ab9b87fd52826 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_as_far_as_places_hold_it
 1a3fa98fc5344721 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_from_its_places_alone
