@@ -19,6 +19,7 @@ use oleaph_crypto::{NodeSecret, ResistantKey, VerifyingKey};
 use oleaph_feed::Followable;
 use oleaph_meta::{Answer, Call, Meta, Placement};
 use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
+use oleaph_release::Speech;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Deadline, Unsettled};
 use quinn::crypto::rustls::QuicServerConfig;
@@ -41,7 +42,7 @@ use crate::given::{
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
 use crate::steer::{Founding, Steer, Steered, leading};
-use crate::tls::{Identity, peer_key};
+use crate::tls::{Identity, agreed, peer_key};
 use knocks::{Knock, Knocks};
 use socket::Cramped;
 
@@ -506,6 +507,10 @@ async fn connection(
     let Some(connection) = knock.shake(incoming).await else {
         return;
     };
+    let Some(speech) = agreed(&connection) else {
+        connection.close(quinn::VarInt::from_u32(3), b"no protocol");
+        return;
+    };
     let Some(key) = peer_key(&connection).map(|key| Arc::new(key.into_key())) else {
         connection.close(quinn::VarInt::from_u32(1), b"no key");
         return;
@@ -546,14 +551,23 @@ async fn connection(
             if let Accepted::Asked((send, recv)) = accepted {
                 let logging = serving.logging.get().cloned();
                 let hosting = Hosting::new(serving.committees.clone(), logging);
-                drop(tokio::spawn(Arc::clone(guest).host(send, recv, hosting)));
+                drop(tokio::spawn(Arc::clone(guest).host(
+                    (send, recv),
+                    speech,
+                    hosting,
+                )));
             }
             continue;
         }
         match accepted {
             Accepted::Asked((send, recv)) => {
                 let asking = (caller, Arc::clone(&key));
-                drop(tokio::spawn(stream(asking, send, recv, serving.clone())));
+                drop(tokio::spawn(stream(
+                    asking,
+                    speech,
+                    (send, recv),
+                    serving.clone(),
+                )));
             }
             Accepted::Posted(recv) => {
                 let posting = Posting {
@@ -562,7 +576,7 @@ async fn connection(
                     key: Arc::clone(&key),
                     caller,
                 };
-                drop(tokio::spawn(posted(posting, recv, serving.clone())));
+                drop(tokio::spawn(posted(posting, speech, recv, serving.clone())));
             }
         }
     }
@@ -600,12 +614,12 @@ fn cut_off(connection: &quinn::Connection) {
 /// Takes the messages a peer posts on `recv`, one after another, on the
 /// channel its first byte names: Raft mail, or messages published on
 /// channels.
-async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+async fn posted(posting: Posting, speech: Speech, mut recv: quinn::RecvStream, serving: Serving) {
     let mut tag = [0];
     let Ok(()) = recv.read_exact(&mut tag).await else {
         return;
     };
-    match Channel::split(&tag) {
+    match Channel::split(speech, &tag) {
         Some((Channel::Raft, [])) => mail(posting, recv, serving).await,
         Some((Channel::Publish, [])) => heard(posting, recv, serving).await,
         #[cfg(feature = "bft")]
@@ -693,14 +707,14 @@ async fn heard(mut posting: Posting, mut recv: quinn::RecvStream, serving: Servi
 /// well.
 async fn stream(
     (caller, key): (Caller, Arc<VerifyingKey>),
-    mut send: quinn::SendStream,
-    mut recv: quinn::RecvStream,
+    speech: Speech,
+    (mut send, mut recv): (quinn::SendStream, quinn::RecvStream),
     serving: Serving,
 ) {
     let Ok(bytes) = recv.read_to_end(MAX_MESSAGE).await else {
         return;
     };
-    let answer = match (Channel::split(&bytes), caller) {
+    let answer = match (Channel::split(speech, &bytes), caller) {
         // Those are hosted apart.
         (_, Caller::Guest) => Response::Refused(Refusal::Forged).encode(),
         // The node trusts the caller already.

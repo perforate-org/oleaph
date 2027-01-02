@@ -25,6 +25,8 @@ use oleaph_crypto::{
     Algorithm, KeyPurpose, NodeSecret, Principal, Resistance, ResistantKey, SigningKey,
     VerifyingKey,
 };
+use oleaph_release::Speech;
+use quinn::crypto::rustls::HandshakeData;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{AlwaysResolvesClientRawPublicKeys, ResolvesClientCert};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
@@ -42,8 +44,19 @@ use rustls::{
 
 use super::roster::Roster;
 
-/// The ALPN protocol id: releases that do not go together do not talk at all.
-pub(crate) const ALPN: &[u8] = oleaph_release::TOGETHER.as_bytes();
+/// The ALPN protocol ids of all that this release speaks as `speeches`, the best
+/// first: ends that speak nothing in common do not talk at all.
+fn protocols(speeches: &[Speech]) -> Vec<Vec<u8>> {
+    let names = speeches.iter().flat_map(|speech| speech.names());
+    names.map(|name| name.as_bytes().to_vec()).collect()
+}
+
+/// How the two ends of `connection` agreed to talk.
+pub(crate) fn agreed(connection: &quinn::Connection) -> Option<Speech> {
+    let data = connection.handshake_data()?;
+    let data = data.downcast::<HandshakeData>().ok()?;
+    Speech::of(&data.protocol?)
+}
 
 /// The TLS signature scheme of `algorithm`, if TLS 1.3 has one.
 fn scheme(algorithm: Algorithm) -> Option<SignatureScheme> {
@@ -118,22 +131,27 @@ impl Identity {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(verifier)
             .with_cert_resolver(resolver);
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = protocols(&Speech::ALL);
         Ok(config)
     }
 
-    /// The configuration for connecting to the replica that holds `expected`.
-    pub(crate) fn client(&self, expected: &ResistantKey) -> Result<rustls::ClientConfig, Error> {
-        self.reaching(Holder::Key(expected.key().to_spki()))
+    /// The configuration for connecting to the replica that holds `expected`,
+    /// to talk to it as `speech`.
+    pub(crate) fn client(
+        &self,
+        expected: &ResistantKey,
+        speech: Speech,
+    ) -> Result<rustls::ClientConfig, Error> {
+        self.reaching(Holder::Key(expected.key().to_spki()), speech)
     }
 
     /// The configuration for connecting to the replica whose key
-    /// `principal` is the hash of.
+    /// `principal` is the hash of, as a client.
     pub(crate) fn seeking(&self, principal: Principal) -> Result<rustls::ClientConfig, Error> {
-        self.reaching(Holder::Principal(principal))
+        self.reaching(Holder::Principal(principal), Speech::Clients)
     }
 
-    fn reaching(&self, holder: Holder) -> Result<rustls::ClientConfig, Error> {
+    fn reaching(&self, holder: Holder, speech: Speech) -> Result<rustls::ClientConfig, Error> {
         let verifier = Arc::new(Expected {
             holder,
             provider: Arc::clone(&self.provider),
@@ -146,7 +164,7 @@ impl Identity {
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_client_cert_resolver(resolver);
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = protocols(&[speech]);
         Ok(config)
     }
 }
@@ -330,7 +348,7 @@ mod tests {
     use rustls::server::AlwaysResolvesServerRawPublicKeys;
     use rustls::{ClientConnection, IoState, NamedGroup, ServerConnection, SignatureScheme};
 
-    use super::{ALPN, Expected, Holder, Identity, scheme, schemes};
+    use super::{Expected, Holder, Identity, scheme, schemes};
 
     /// A server that holds `identity`'s key and asks clients for none.
     fn server(identity: &Identity) -> rustls::ServerConfig {
@@ -342,7 +360,7 @@ mod tests {
                 .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                     Arc::clone(&identity.key),
                 )));
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = super::protocols(&[oleaph_release::Speech::Nodes]);
         config
     }
 
@@ -401,7 +419,7 @@ mod tests {
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = super::protocols(&[oleaph_release::Speech::Nodes]);
         config
     }
 

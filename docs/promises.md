@@ -493,7 +493,9 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| Nodes talk to each other only if the first two numbers of their versions are the same. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`nodes_talk_as_both_their_releases_do`](../crates/net/src/connection/tests.rs) |
+| Clients have a version of their own for what they say, and talk to every node that knows it, whatever the version of the node. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`the_clients_of_a_trial_speak_as_no_others_do`](../crates/disk/release/src/speech.rs) |
 | Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 | A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
 

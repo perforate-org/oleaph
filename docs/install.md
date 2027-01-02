@@ -79,12 +79,15 @@ Then [run three nodes](cluster.md), which go on when one stops.
 
 ## Which versions go together
 
-Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are
-the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. Otherwise a
-client fails with `incompatible-release`.
+Nodes talk to each other only if the first two numbers of their versions are the same. That goes for
+the `oleaph` command too where it manages nodes. Clients have a version of their own for what they
+say, and talk to every node that knows it, whatever the version of the node. So a program goes on
+with the client it was built with as the nodes change, and the notes of a release say when nodes no
+longer know an older one. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one.
+Otherwise a client fails with `incompatible-release`.
 
-The same goes for what a node keeps. A node refuses a directory, a backup or an archive that another
-version wrote, unless the two go together in this way. An archive [has the
+What a node keeps goes by its first two numbers too. A node refuses a directory, a backup or an
+archive that another version wrote, unless the two go together in this way. An archive [has the
 program](backup.md#restore-what-another-release-wrote) that does read it. Before 0.1.0 there is no
 way to take data from one trial version to the next: start the new version on an empty directory,
 with an archive of its own.

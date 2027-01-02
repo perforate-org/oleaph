@@ -313,6 +313,7 @@ b69306e647e2df83 crates/disk/logs/src/writer.rs what_was_not_kept_is_counted
 9d5fae6cdcf1c4d8 crates/disk/pieces/src/tests.rs a_chunk_outlasts_the_loss_of_its_spare_pieces
 883823ab38ababf6 crates/disk/program/src/tests.rs a_program_goes_once_it_was_not_used_for_long_unless_none_was_later
 3037d50f342601be crates/disk/release/src/lib.rs releases_go_together_by_two_numbers_and_trials_only_with_themselves
+ecfc3955952d1766 crates/disk/release/src/speech.rs the_clients_of_a_trial_speak_as_no_others_do
 17c29bc6838ef8d7 crates/disk/seal/src/recovery.rs a_key_reads_back_whole_or_from_enough_shares
 11181d1f8650cb4d crates/disk/seal/src/recovery.rs a_miscopied_text_is_found_out
 098979d8ea8d21d9 crates/disk/seal/src/recovery.rs a_recovery_key_opens_the_copies_made_for_it
@@ -447,7 +448,8 @@ dd28959335d6d86b crates/net/src/bft/guests.rs guests_are_worked_for_on_half_of_t
 44825cebe1277c2f crates/net/src/bft/guests.rs so_many_are_taken_and_so_many_from_one_place
 8ef00bf473ea69bc crates/net/src/bft/guests.rs what_guests_hold_is_bounded_together
 a67b78b7b904ae04 crates/net/src/bft/guests.rs what_those_of_one_place_hold_is_bounded
-d38346462137c6d7 crates/net/src/connection/tests.rs a_client_is_told_that_a_node_is_of_another_release
+65659d3b6cad2cb4 crates/net/src/connection/tests.rs a_client_is_told_that_a_node_is_of_another_release
+4f9d5decc27789c6 crates/net/src/connection/tests.rs nodes_talk_as_both_their_releases_do
 2eb811f74b3d8680 crates/net/src/endpoint/knocks.rs one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands
 ee54f33b079c42eb crates/net/src/endpoint/knocks.rs one_that_goes_on_with_nothing_is_not_waited_for
 8adc3db30215aa39 crates/net/src/endpoint/knocks.rs that_a_key_is_not_trusted_goes_on_record
