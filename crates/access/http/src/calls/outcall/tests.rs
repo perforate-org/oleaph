@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::{Allowed, Models, Secure, Sender, Verb, is_public, verb};
+use super::{Allowed, Models, Place, Secure, Sender, Verb, is_public, verb};
 
 /// A server on this machine that answers one request with `answer`, and
 /// hands back what it was sent; or, given no answer, never answers.
@@ -158,7 +158,7 @@ async fn a_guest_s_places_are_those_of_the_web_alone() {
     let vet = async |port| guest("8.8.8.8").vetted("8.8.8.8", port).await;
     for port in [80, 443, 1024, 8443] {
         let there = SocketAddr::from(([8, 8, 8, 8], port));
-        assert_eq!(vet(port).await, Ok(there), "{port}");
+        assert_eq!(vet(port).await, Ok(vec![there]), "{port}");
     }
     for port in [22, 25, 81, 442, 444, 1023] {
         assert_eq!(vet(port).await, Err(Unanswered::Forbidden), "{port}");
@@ -262,6 +262,23 @@ fn each_method_goes_as_its_own_verb() {
 fn a_sender_shows_how_long_it_waits() {
     let shown = format!("{:?}", sender());
     assert!(shown.contains("patience: Some(500ms)"), "{shown}");
+}
+
+/// A name may have an address that nothing listens at, as `localhost` has
+/// `::1` where a server took only `127.0.0.1`.
+#[tokio::test]
+async fn a_server_is_found_at_any_of_its_addresses() {
+    let (addr, _serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")).await;
+    // Nothing listens at it once the listener is dropped, here.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr();
+    let closed = closed.unwrap();
+    let url = format!("http://localhost:{}/", addr.port());
+    let outcall = Request::new(Method::Get, &url, 4);
+    let place = Place::of(&outcall).unwrap();
+    let fetched = sender()
+        .ask("7-5.1", &outcall, (&place, &[closed, addr]))
+        .await;
+    assert_eq!(fetched.unwrap().into_parts().2, b"hi");
 }
 
 /// What the server of the model `tiny` is asked, and what comes back, for an

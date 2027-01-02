@@ -81,9 +81,9 @@ impl Allowed {
                 .is_some()
     }
 
-    /// The address to call `host` on `port` at: the first it resolves to, if one
-    /// of the places admits it.
-    async fn vetted(&self, host: &str, port: u16) -> Result<SocketAddr, Unanswered> {
+    /// The addresses to call `host` on `port` at: of those it resolves to, the
+    /// ones that one of the places admits.
+    async fn vetted(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Unanswered> {
         let destination = self.places.admitting(host, port);
         let destination = destination.ok_or(Unanswered::Forbidden)?;
         let named = match self.by {
@@ -91,21 +91,24 @@ impl Allowed {
             By::Guest if is_of_the_web(port) => None,
             By::Guest => return Err(Unanswered::Forbidden),
         };
-        let addr = found(host, port).await?;
-        if is_public(addr.ip()) || named == Some(addr.ip()) {
-            Ok(addr)
-        } else {
-            Err(Unanswered::Forbidden)
+        let mut addrs = found(host, port).await?;
+        addrs.retain(|addr| is_public(addr.ip()) || named == Some(addr.ip()));
+        if addrs.is_empty() {
+            return Err(Unanswered::Forbidden);
         }
+        Ok(addrs)
     }
 }
 
-/// The first address that `host` resolves to, with `port`.
-async fn found(host: &str, port: u16) -> Result<SocketAddr, Unanswered> {
+/// The addresses that `host` resolves to, one at least, with `port`.
+async fn found(host: &str, port: u16) -> Result<Vec<SocketAddr>, Unanswered> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let found = tokio::net::lookup_host((bare, port)).await;
-    let mut found = found.map_err(|_| Unanswered::Failed)?;
-    found.next().ok_or(Unanswered::Failed)
+    let found: Vec<_> = found.map_err(|_| Unanswered::Failed)?.collect();
+    if found.is_empty() {
+        return Err(Unanswered::Failed);
+    }
+    Ok(found)
 }
 
 /// Whether web servers listen on `port`: not those of mail and the like, which
@@ -188,8 +191,8 @@ impl Sender {
     async fn fetch(&self, key: &str, outcall: &Asked, allowed: &Allowed) -> Fetched {
         let Some(path) = outcall.of_model() else {
             let place = Place::of(outcall)?;
-            let addr = allowed.vetted(place.host()?, place.port).await?;
-            return self.ask(key, outcall, (place, addr)).await;
+            let addrs = allowed.vetted(place.host()?, place.port).await?;
+            return self.ask(key, outcall, (&place, &addrs)).await;
         };
         if !allowed.admits_models() {
             return Err(Unanswered::Forbidden);
@@ -197,19 +200,25 @@ impl Sender {
         match self.models.route(outcall, path) {
             Routed::To(server) => {
                 let place = Place::of(&server)?;
-                let addr = found(place.host()?, place.port).await?;
-                self.ask(key, &server, (place, addr)).await
+                let addrs = found(place.host()?, place.port).await?;
+                self.ask(key, &server, (&place, &addrs)).await
             }
             Routed::Here(response) => Ok(response),
         }
     }
 
-    /// Sends `outcall` to its `place`, which is at `addr`.
-    async fn ask(&self, key: &str, outcall: &Asked, (place, addr): (Place, SocketAddr)) -> Fetched {
-        let Place { uri, secure, .. } = &place;
+    /// Sends `outcall` to its `place`, at the first of its addresses that takes
+    /// the connection.
+    async fn ask(
+        &self,
+        key: &str,
+        outcall: &Asked,
+        (place, addrs): (&Place, &[SocketAddr]),
+    ) -> Fetched {
+        let Place { uri, secure, .. } = place;
         let host = place.host()?;
         let request = request(key, outcall, uri)?;
-        let stream = TcpStream::connect(addr)
+        let stream = TcpStream::connect(addrs)
             .await
             .map_err(|_| Unanswered::Failed)?;
         match secure {
