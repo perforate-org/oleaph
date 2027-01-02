@@ -46,8 +46,8 @@ use oleaph_http::{Channels, Door, Handed, Live, Views};
 use oleaph_join::resolve;
 use oleaph_live::Tidings;
 use oleaph_logs::RequestId;
-use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, SpaceName};
+use oleaph_meta::{Gateway as Served, HostName};
 use oleaph_net::{
     Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
@@ -56,7 +56,7 @@ use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_publish::Intake;
 use oleaph_query::{Known, Queries, Room};
 use oleaph_raft::Herald;
-use oleaph_resp::{Cluster, Databases, Guard, OneSpace, Server, Topology, serve};
+use oleaph_resp::{Cluster, Databases, Endpoint, Guard, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
@@ -1003,23 +1003,30 @@ impl Clustering {
             let replica = self.inbox.replica(shard)?;
             replica.status().leader()
         };
-        seen(self.me, &client.gateways(), client.shards(), space, leader)
+        seen(&self.me, &client.gateways(), client.shards(), space, leader)
     }
+}
+
+/// Where Redis clients reach `gateway`.
+fn endpoint(gateway: &Served) -> Endpoint {
+    let addr = gateway.addr();
+    let named = |host: &HostName| Endpoint::named(addr, host.to_string());
+    gateway.host().map_or_else(|| addr.into(), named)
 }
 
 /// The cluster as node `me` sees it, with `gateways` serving Redis clients:
 /// the slots of each of `shards` of `space`, led by the node `leader`
 /// names.
 fn seen(
-    me: Served,
+    me: &Served,
     gateways: &[Served],
     shards: Vec<Shard>,
     space: SpaceId,
     leader: impl Fn(ShardId) -> Option<NodeId>,
 ) -> Cluster {
-    let mut cluster = Cluster::new(me.node().get(), me.addr());
+    let mut cluster = Cluster::new(me.node().get(), endpoint(me));
     for gateway in gateways {
-        cluster = cluster.gateway(gateway.node().get(), gateway.addr());
+        cluster = cluster.gateway(gateway.node().get(), endpoint(gateway));
     }
     let shards = shards.into_iter().filter(|shard| shard.space() == space);
     for shard in shards {
@@ -1829,7 +1836,7 @@ mod tests {
     fn a_gateway_sees_the_slots_of_its_space_s_shards_led_by_their_leaders() {
         let addr = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
         let one = Gateway::new(NodeId::new(1), addr(6391));
-        let two = Gateway::new(NodeId::new(2), addr(6392));
+        let two = Gateway::new(NodeId::new(2), addr(6392)).called(Some("db".parse().unwrap()));
         let middle = Slot::new(8000).unwrap().start().to_vec();
         let (ours, theirs) = (SpaceId::new(1), SpaceId::new(2));
         let left = Span::new(Vec::new(), End::Before(middle.clone())).unwrap();
@@ -1851,9 +1858,9 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            seen(one, &[one, two], shards, ours, leader),
+            seen(&one, &[one.clone(), two], shards, ours, leader),
             Cluster::new(1, addr(6391))
-                .gateway(2, addr(6392))
+                .gateway(2, oleaph_resp::Endpoint::named(addr(6392), "db".to_owned()))
                 .led(Slots::of(&left).unwrap(), 1)
                 .led(Slots::of(&right).unwrap(), 2)
         );

@@ -51,7 +51,7 @@ pub use command::{
 };
 pub use connection::{After, Connection, Databases, Guests, Known, Local, Server};
 pub use grammar::read;
-pub use keyspace::{Cluster, Keyspace, Minding, OneSpace, Telling, Topology};
+pub use keyspace::{Cluster, Endpoint, Keyspace, Minding, OneSpace, Telling, Topology};
 pub use oleaph_doors::listening::Relay;
 pub use part::Piece;
 pub use pattern::Pattern;

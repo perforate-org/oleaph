@@ -698,6 +698,7 @@ below are covered so far.
 | A pass opens the one space that it was signed for | Test: [`a_pass_lets_a_writer_into_its_space_while_it_is_good`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
 | The same port takes both | Test: [`one_port_speaks_tls_and_not_with_who_is_on_the_machine`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
 | from another machine, one that is not encrypted is refused | Test: [`who_can_be_overheard_is_told_so_before_it_shows_anything`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| it is sent to the name that each node has in `--redis-cluster-name` | Test: [`a_gateway_with_a_name_is_reached_by_it`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 | no other write comes between | Test: [`concurrent_increments_apply_once_each`](../crates/checks/sim/tests/sim/direct.rs) |
 | An `MSET` over several shards commits all of its keys or none. | Model: [`atomic`](../specs/txn/txn.qnt); Test: [`an_mset_over_two_shards_sets_all_or_none`](../crates/checks/sim/tests/sim/direct.rs) |
 | A `DEL` over several shards removes each key on its own. | Test: [`del_removes_keys_on_several_shards_one_by_one`](../crates/access/doors/resp/src/connection/tests.rs) |

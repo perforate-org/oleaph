@@ -98,7 +98,8 @@ pub use moving::{
     operate, order,
 };
 pub use nodes::absence::{Absence, Away};
-pub use nodes::announcement::{Announcement, Gateway, JudgeNode, Model};
+pub use nodes::announcement::{Announcement, JudgeNode, Model};
+pub use nodes::gateways::{Gateway, HostName, NoHostName};
 pub use nodes::image::ImageReport;
 pub use nodes::keepers;
 pub use nodes::levels::{Heading, Known, Lacking, PATIENCE, Pace, Ready};

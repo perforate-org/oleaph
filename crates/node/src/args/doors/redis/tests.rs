@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use oleaph_crypto::Principal;
+use oleaph_meta::HostName;
 
 use super::{Guarding, LetIn, Redis};
 use crate::args::{Invocation, UsageError, parse};
@@ -124,4 +125,32 @@ fn a_gateway_takes_the_same() {
     let open = UsageError::Open("--listen", "0.0.0.0:1".parse().unwrap());
     assert_eq!(gateway("--listen 0.0.0.0:1"), Err(open));
     assert!(gateway("--listen 0.0.0.0:1 --redis-anyone").is_ok());
+}
+
+#[test]
+fn a_node_of_a_redis_cluster_has_a_name() {
+    let named = told("--redis-cluster-name n1.db --redis-cluster 127.0.0.1:1").unwrap();
+    let named = named.expect("it answers");
+    assert_eq!(named.served().host().map(HostName::as_str), Some("n1.db"));
+    let unnamed = told("--redis-cluster 127.0.0.1:1")
+        .unwrap()
+        .expect("it answers");
+    assert_eq!(unnamed.served().host(), None);
+    for (options, needed) in [
+        ("--redis-cluster-name n1", "--redis"),
+        (
+            "--redis-cluster-name n1 --redis 127.0.0.1:1",
+            "--redis-cluster",
+        ),
+    ] {
+        let lost = UsageError::Without("--redis-cluster-name", needed);
+        assert_eq!(told(options), Err(lost));
+    }
+    assert!(matches!(
+        told("--redis-cluster 127.0.0.1:1 --redis-cluster-name n1:7"),
+        Err(UsageError::Value {
+            option: "--redis-cluster-name",
+            ..
+        })
+    ));
 }

@@ -58,6 +58,10 @@ target = "docs/redis.md#encrypt-the-connections"
 quote = "from another machine, one that is not encrypted is refused"
 
 [[spec]]
+target = "docs/redis.md#encrypt-the-connections"
+quote = "it is sent to the name that each node has in `--redis-cluster-name`"
+
+[[spec]]
 target = "docs/redis.md#commands"
 quote = "no other write comes between"
 

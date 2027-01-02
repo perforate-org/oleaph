@@ -91,7 +91,8 @@ e8686dd9ee5c9c8d crates/access/doors/resp/src/connection/tests/standing.rs a_rea
 6c0573bb1fe8a410 crates/access/doors/resp/src/connection/tests/tracking.rs a_key_that_runs_out_is_told_of
 8878faf16a69b3c5 crates/access/doors/resp/src/connection/tests/tracking.rs whoever_read_a_key_hears_once_that_it_changed
 724cb0414e8cea32 crates/access/doors/resp/src/frame.rs a_request_past_the_limit_is_refused_before_it_arrives
-248a7e3e577539b7 crates/access/doors/resp/src/keyspace/cluster/tests.rs a_gateway_sends_a_client_to_the_slot_s_leader
+f066f91bc30e25a8 crates/access/doors/resp/src/keyspace/cluster/tests.rs a_gateway_sends_a_client_to_the_slot_s_leader
+8550288a5503691e crates/access/doors/resp/src/keyspace/cluster/tests.rs a_gateway_with_a_name_is_reached_by_it
 2e3f535bfcf697d4 crates/access/doors/resp/src/keyspace/cluster/tests.rs slots_without_a_leader_with_a_gateway_are_the_gateway_s_own
 d0afc78d6edb1eae crates/access/doors/resp/src/refusal.rs a_log_tells_why_without_what_the_client_gave
 69352e63c9e2e8ed crates/access/doors/resp/src/serve/tests.rs a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not

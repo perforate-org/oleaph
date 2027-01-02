@@ -108,7 +108,7 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
     let redis = settings.redis().unwrap();
     assert_eq!(
         redis.served(),
-        &Served::Cluster("127.0.0.1:7000".parse().unwrap())
+        &Served::Cluster("127.0.0.1:7000".parse().unwrap(), None)
     );
     assert_eq!(redis.addr().port(), 7000);
     assert!(matches!(

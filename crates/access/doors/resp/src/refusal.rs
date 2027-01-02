@@ -196,13 +196,13 @@ pub enum Refusal {
     #[error("WRONGTYPE Operation against a key holding the wrong kind of value")]
     WrongType,
     /// The key's slot belongs to another gateway: the client should ask
-    /// it, at `addr`.
-    #[error("MOVED {slot} {addr}")]
+    /// it, `at` there.
+    #[error("MOVED {slot} {at}")]
     Moved {
         /// The slot.
         slot: oleaph_storage::group::Slot,
         /// Where the gateway that owns it serves Redis clients.
-        addr: std::net::SocketAddr,
+        at: crate::keyspace::Endpoint,
     },
     /// `CLUSTER` of a gateway that serves its keys as one Redis server.
     #[error("ERR This instance has cluster support disabled")]

@@ -80,9 +80,10 @@ With `--redis-cert <pem>` and `--redis-key <pem>` clients can connect over TLS. 
 both, and the server tells them apart by what the client sends first. But from another machine, one
 that is not encrypted is refused, as anyone on the way could read its password.
 
-- The name that clients connect to has to be in the certificate. A client that knows Redis Cluster
-  is sent from node to node by address, so there the certificate has to name the addresses of the
-  nodes.
+- The name that clients connect to has to be in the certificate.
+- A client that knows Redis Cluster goes from node to node, and it is sent to the name that each node
+  has in `--redis-cluster-name`, such as `n1.db.example`. Without one it is sent to the address, which
+  few certificates name.
 - The node looks at the certificate files every ten seconds, so a renewed one needs no restart. The
   key exchange is post-quantum if the client speaks X25519MLKEM768.
 

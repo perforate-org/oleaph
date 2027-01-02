@@ -53,7 +53,8 @@ impl Talking {
 }
 
 /// Waits until the meta shard records that node 1 serves Redis clients
-/// at `addr`, as the node's beats tell it.
+/// at `addr`, with its name behind it if it has one, as the node's beats tell
+/// it.
 fn announced(console: &mut Console, addr: &str) {
     let expected = format!("n1 {addr}");
     let mut gateways = String::new();
@@ -216,6 +217,8 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
             "127.0.0.1:0",
             "--redis-cluster",
             "127.0.0.1:0",
+            "--redis-cluster-name",
+            "n1.db",
             "--found",
         ],
         dir.path(),
@@ -226,11 +229,11 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
         .unwrap_or_else(|| panic!("serving: {serving:?}"))
         .to_owned();
     let addr = addr.as_str();
-    announced(&mut console, addr);
+    announced(&mut console, &format!("{addr} n1.db"));
     // `foo` and `bar` fall in different slots; the node owns them all.
     let port: u32 = addr.rsplit(':').next().unwrap().parse().unwrap();
     let nodes = format!(
-        "{:040x} {addr}@{} myself,master - 0 0 1 connected 0-16383\n",
+        "{:040x} {addr}@{},n1.db myself,master - 0 0 1 connected 0-16383\n",
         1,
         port + 10_000
     );

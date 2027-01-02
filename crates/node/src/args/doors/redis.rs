@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use oleaph_crypto::Principal;
-use oleaph_meta::SpaceName;
+use oleaph_meta::{HostName, SpaceName};
 
 use crate::args::{Certificate, Gateway, Joins, Taken, UsageError, addr, read};
 
@@ -19,6 +19,9 @@ const PASSWORDS: &str = "--redis-passwords";
 /// Those that say what proves who the node is.
 const CERTIFICATE: &str = "--redis-cert";
 const KEY: &str = "--redis-key";
+
+/// The name of the node in a Redis Cluster.
+const NAME: &str = "--redis-cluster-name";
 
 /// How a node serves Redis clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +39,9 @@ pub enum Served {
     /// these by the numbers they select.
     Alone(SocketAddr, Numbered),
     /// As a node of a Redis Cluster, at this address: it sends a client to
-    /// the node that leads a key's shard.
-    Cluster(SocketAddr),
+    /// the node that leads a key's shard, by the name that node has here, if
+    /// any, or else by its address.
+    Cluster(SocketAddr, Option<HostName>),
 }
 
 impl Redis {
@@ -57,7 +61,18 @@ impl Redis {
     #[must_use]
     pub const fn addr(&self) -> SocketAddr {
         match self.served {
-            Served::Alone(addr, _) | Served::Cluster(addr) => addr,
+            Served::Alone(addr, _) | Served::Cluster(addr, _) => addr,
+        }
+    }
+}
+
+impl Served {
+    /// The name that clients are to reach it by, if it has one.
+    #[must_use]
+    pub const fn host(&self) -> Option<&HostName> {
+        match self {
+            Self::Cluster(_, host) => host.as_ref(),
+            Self::Alone(..) => None,
         }
     }
 }
@@ -213,6 +228,7 @@ pub(in crate::args) struct Databases {
     door: Option<Served>,
     /// Those by number, which only a server that stands alone takes.
     numbered: Numbered,
+    host: Option<HostName>,
     guarded: Guarded,
 }
 
@@ -230,12 +246,13 @@ impl Databases {
             }
             "--redis-cluster" => {
                 let at = value("--redis-cluster")?;
-                self.door = Some(Served::Cluster(read("--redis-cluster", &at, addr)?));
+                self.door = Some(Served::Cluster(read("--redis-cluster", &at, addr)?, None));
             }
             "--redis-db" => {
                 let text = value("--redis-db")?;
                 read("--redis-db", &text, |text| self.numbered.take(text))?;
             }
+            NAME => self.host = Some(read(NAME, &value(NAME)?, |text| text.parse().ok())?),
             option => self.guarded.take(option, value)?,
         }
         Ok(())
@@ -247,16 +264,20 @@ impl Databases {
             let is_numbered = self.numbered != Numbered::default();
             let lost = is_numbered.then_some("--redis-db");
             let lost = lost.or_else(|| self.guarded.given());
+            let lost = lost.or_else(|| self.host.map(|_host| NAME));
             return lost.map_or(Ok(None), |option| {
                 Err(UsageError::Without(option, "--redis"))
             });
         };
         let (served, at) = match door {
+            Served::Alone(..) if self.host.is_some() => {
+                return Err(UsageError::Without(NAME, "--redis-cluster"));
+            }
             Served::Alone(at, _) => (Served::Alone(at, self.numbered), ("--redis", at)),
-            Served::Cluster(_) if self.numbered != Numbered::default() => {
+            Served::Cluster(..) if self.numbered != Numbered::default() => {
                 return Err(UsageError::Without("--redis-db", "--redis"));
             }
-            Served::Cluster(at) => (Served::Cluster(at), ("--redis-cluster", at)),
+            Served::Cluster(at, _) => (Served::Cluster(at, self.host), ("--redis-cluster", at)),
         };
         Ok(Some(Redis {
             served,
