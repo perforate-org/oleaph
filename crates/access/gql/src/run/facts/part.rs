@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 /// The bytes that are read at once, about.
 const BYTES: usize = 33_554_432;
 /// The most bytes of records that are read at once, unless one alone has more.
-const MOST: usize = 2 * BYTES;
+const MOST: usize = 67_108_864;
 /// How many vertices and edges are read first, when nothing says how much each has.
 const FIRST: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 /// How many times as many are read next, at most: those to come may have more.

@@ -15,16 +15,15 @@ use futures_util::future::{BoxFuture, try_join_all};
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph as _, IndexId, Lease, Mark,
-    Numbered, Page, Paged, Part, Phase, Refused, Room, Rows, Sequence, Staying, Stretch,
-    Undeclared, Unfit, Unindexed, Written, adapt, apart, clear, ends_at, ends_from, fill,
-    fill_edges, numbered_edges,
+    Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph as _, IndexId, Mark, Numbered,
+    Page, Paged, Part, Phase, Refused, Room, Rows, Sequence, Staying, Stretch, Undeclared, Unfit,
+    Unindexed, Written, adapt, apart, clear, ends_at, ends_from, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
 use oleaph_storage::WriteBatch;
 
-use self::halves::done;
+use self::halves::{done, taken};
 use super::{Greatest, Left, Pass, Site, Whole};
 use crate::catalogs::{Catalogs, Error};
 use crate::numbers::{self, Numbering, Numbers, Onward};
@@ -545,7 +544,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
             Lost::WithVertices => self.ends_at(vertices, catalog).await?,
             Lost::Of(rows) => self.ends(rows, vertices).await?,
         };
-        let _lease = self.taken(&ends)?;
+        let _lease = taken(&self.room, &ends)?;
         let work = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
         self.carry_out(&work, catalog).await?;
         Ok(ends.len())
@@ -577,7 +576,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         catalog: &Arc<Catalog>,
     ) -> Result<(), Unanswered> {
         let edges = self.edges(carriers, vertices).await?;
-        let _lease = self.taken(&edges)?;
+        let _lease = taken(&self.room, &edges)?;
         let work = Work::each(&edges, |each| Work::Enter(id, each));
         self.carry_out(&work, catalog).await
     }
@@ -626,15 +625,9 @@ impl<'shards, S: Shards> Live<'shards, S> {
         (pass, vertices): (Pass, &[GlobalVertexId]),
     ) -> Result<Vec<(Sequence, i64)>, Unanswered> {
         let ends = self.ends(rows, vertices).await?;
-        let _lease = self.taken(&ends)?;
+        let _lease = taken(&self.room, &ends)?;
         let parts: Vec<_> = ends.chunks(EACH).map(Part::Edges).collect();
         self.pass(rows, catalog, (pass, &parts)).await
-    }
-
-    /// The memory that `all` takes, until this is dropped.
-    fn taken<T>(&self, all: &[T]) -> Result<Lease, Unanswered> {
-        let lease = self.room.take(size_of_val(all));
-        Ok(lease.map_err(|full| Broken::Fault(full.into()))?)
     }
 
     /// The ends of all edges that go with those of `vertices` which are to be

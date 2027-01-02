@@ -1619,15 +1619,40 @@ fn who_waits_for_a_value_is_told_that_it_is_there_and_no_more() {
         keys: keys.clone(),
         within: Duration::ZERO,
     };
-    let values = |call: &Call| match ask(&replica, call.clone()) {
-        Reply::Values(_, values) => values,
-        other => panic!("{other:?}"),
+    let values = |call: &Call| {
+        let told = ask(&replica, call.clone());
+        let Reply::Values(_, values) = told else {
+            panic!("{told:?}");
+        };
+        values
     };
     assert_eq!(values(&waits), [None, None]);
     let _put = replica.apply(Command::Kv(WriteBatch::new().put("list", "long")));
     assert_eq!(values(&waits), [Some(Vec::new()), None]);
     let latest = Call::Latest(keys, Quota::MOST);
     assert_eq!(values(&latest), [Some(b"long".to_vec()), None]);
+}
+
+#[test]
+fn only_what_reads_may_be_given_up_midway() {
+    let put = || Command::Kv(WriteBatch::new().put("k", "v"));
+    let get = Call::Get {
+        at: Version::ZERO,
+        key: b"k".to_vec(),
+    };
+    for (call, only_reads) in [
+        (get.clone(), true),
+        (Call::Latest(vec![b"k".to_vec()], Quota::MOST), true),
+        (Call::Certified(Box::new(get)), true),
+        (Call::Propose(put()), false),
+        (Call::Submit(vec![1]), false),
+        (Call::Certified(Box::new(Call::Begin)), false),
+    ] {
+        assert_eq!(call.only_reads(), only_reads, "{call:?}");
+        let request = Request::Shard(ShardId::new(3), call);
+        assert_eq!(request.only_reads(), only_reads, "{request:?}");
+    }
+    assert!(!Request::Map.only_reads());
 }
 
 #[test]

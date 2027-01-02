@@ -295,6 +295,7 @@ mod tests {
         assert_eq!(other.add(2 * PIECE), Err(Full));
         drop(one);
         assert_eq!(room.taken(), PIECE);
+        assert_eq!(other.room().taken(), room.taken(), "of the same room");
     }
 
     #[test]

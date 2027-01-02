@@ -11,7 +11,7 @@ use oleaph_gql::{
 };
 use oleaph_graph::Vgp;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{End, KeyValue, Span};
+use oleaph_storage::{Abort, End, Failure, KeyValue, Span};
 
 use super::rows::Halves;
 use super::{Reply, Scripted};
@@ -285,5 +285,20 @@ fn nothing_is_asked_for_a_page_that_has_nothing() {
             most,
         };
         assert_eq!(Sweeping::paged(&[page]).looks().len(), asked);
+    }
+}
+
+#[test]
+fn what_a_shard_finds_too_much_is_no_error_while_fewer_may_be_asked_for() {
+    let much = || Abort::Failed(Failure::TooMuch(9));
+    let read = |most| {
+        let shards = Scripted::new([Reply::Refused(much())]);
+        let snapshot = Snapshot::now(&shards, SpaceId::DEFAULT);
+        let keys = vec![b"a".to_vec()];
+        snapshot.values_within(keys, most).now_or_never().unwrap()
+    };
+    assert_eq!(read(8), Ok(None));
+    for all in [1 << 30, usize::MAX] {
+        assert_eq!(read(all), Err(Error::Refused(much())));
     }
 }

@@ -299,7 +299,13 @@ mod tests {
             .records(&vertices.map(RecordOf::vertex))
             .now_or_never();
         let record = Some(b"record".to_vec());
-        assert_eq!(records.unwrap().unwrap(), [None, None, record]);
+        let found = vec![None, None, record];
+        assert_eq!(records.unwrap().unwrap(), found);
+        for (most, within) in [(5, None), (6, Some(found))] {
+            let asked = vertices.map(RecordOf::vertex);
+            let told = whole.records_within(&asked, most).now_or_never();
+            assert_eq!(told.unwrap().unwrap(), within, "{most}");
+        }
     }
 
     #[test]

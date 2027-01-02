@@ -832,10 +832,17 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
 #[test]
 fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
     let declaring = call(&["a", "b"], None);
+    let slot = Slot::of(b"a");
     let reads = declaring.reads();
     assert!(reads.keys().contains(&declaring.body_key()), "its body");
     let list = declaring.bodies_key();
     assert!(!reads.keys().contains(&list));
+    let body = declaring.body_key();
+    assert!(
+        body.starts_with(&list) && body != list,
+        "right before the bodies"
+    );
+    assert!(list.starts_with(&slot.start()), "in the slot");
     let carrying = declaring.clone().with_body(b"get a".to_vec());
     assert!(carrying.reads().keys().contains(&list), "what it lets go");
     assert_eq!(reads.ranges().len(), 2, "each name");
@@ -845,7 +852,6 @@ fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
             .iter()
             .any(|range| range.contains(&group::key(b"b", b"x")))
     );
-    let slot = Slot::of(b"a");
     let with_body = Span::new(slot.start(), End::Before(group::end(b"a"))).unwrap();
     assert!(with_body.contains(&declaring.body_key()));
     assert!(!declaring.fits(&Spans::from(&with_body)), "b lies outside");

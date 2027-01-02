@@ -441,6 +441,7 @@ fn what_edits_change_is_counted_until_they_are_done() {
         // It is still there for those that go on with it.
         let written = draft.into_written();
         assert!(watched.last() >= 4 * TEXTS);
+        assert!(written.room().taken() >= 4 * TEXTS, "of the same room");
         let mut resumed = Draft::resumed(&held, written);
         let staying = resumed.staying();
         drop(resumed);

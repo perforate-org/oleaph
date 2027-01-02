@@ -357,14 +357,15 @@ mod tests {
 
     #[tokio::test]
     async fn no_more_is_read_ahead_than_one_read_takes() {
-        let (mut line, _amid, mut far) = line(1 << 20);
-        let long = message(READ_SIZE * 8);
-        far.write_all(&long).await.unwrap();
-        drop(far);
-        let waits = Duration::from_millis(20);
-        assert!(timeout(waits, line.left()).await.is_err());
-        assert!(line.arrived.len() < long.len(), "{}", line.arrived.len());
-        assert_eq!(line.messages().await.unwrap().messages.len(), 1);
+        for reads in [1, 8] {
+            let (mut line, _amid, mut far) = line(1 << 20);
+            far.write_all(&message(READ_SIZE * reads)).await.unwrap();
+            drop(far);
+            let waits = Duration::from_millis(20);
+            assert!(timeout(waits, line.left()).await.is_err());
+            assert_eq!(line.arrived.len(), READ_SIZE);
+            assert_eq!(line.messages().await.unwrap().messages.len(), 1);
+        }
     }
 
     #[tokio::test]

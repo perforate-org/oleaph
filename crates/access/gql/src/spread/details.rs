@@ -33,7 +33,7 @@ const MOST: usize = 1 << 12;
 const MOST_BYTES: usize = 1 << 20;
 /// The most bytes of records that a part of the graph reads for it: where there are
 /// more, nothing is told of them.
-const MOST_READ: usize = 1 << 24;
+const MOST_READ: usize = 16_777_216;
 
 /// The labels of some vertices, and the records of some vertices and edges.
 #[derive(Debug, Clone, Default, PartialEq)]

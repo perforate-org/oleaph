@@ -6,7 +6,7 @@
 //! too much.
 
 use futures_util::future::{BoxFuture, join_all};
-use oleaph_gql::{Fault, Numbered, Part};
+use oleaph_gql::{Fault, Lease, Numbered, Part, Room};
 use oleaph_graph::GlobalVertexId;
 
 use super::Work;
@@ -81,6 +81,16 @@ pub(super) async fn done<'f, W: Halves + Send + Sync, T: Send>(
     Ok(done)
 }
 
+/// The memory that `all` takes of `room`, until this is dropped.
+///
+/// # Errors
+///
+/// [`Fault::Crowded`], when there is no room for that.
+pub(super) fn taken<T>(room: &Room, all: &[T]) -> Result<Lease, Unanswered> {
+    let lease = room.take(size_of_val(all));
+    Ok(lease.map_err(|full| Broken::Fault(full.into()))?)
+}
+
 /// Whether there was no memory for it.
 const fn is_too_much(why: &Unanswered) -> bool {
     matches!(why, Unanswered::Broken(Broken::Fault(Fault::Crowded)))
@@ -91,10 +101,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use oleaph_gql::Room;
+    use futures_util::future::ready;
     use tokio::task::yield_now;
 
-    use super::{Broken, Fault, Unanswered, done};
+    use super::{Broken, Fault, Room, Unanswered, done, is_too_much, taken};
 
     /// A tenth of the memory that there is.
     const TENTH: usize = 1 << 20;
@@ -147,5 +157,38 @@ mod tests {
         let (sums, _) = within(&[&[1, 11]]).await;
         let crowded = matches!(sums, Err(Unanswered::Broken(Broken::Fault(Fault::Crowded))));
         assert!(crowded, "{sums:?}");
+    }
+
+    #[test]
+    fn what_is_kept_meanwhile_takes_as_much_as_it_is_large() {
+        let room = Room::for_most(10 * TENTH);
+        let all = vec![0_u64; TENTH];
+        let lease = taken(&room, &all).unwrap();
+        assert_eq!(room.taken(), 8 * TENTH);
+        assert!(is_too_much(&taken(&room, &all).unwrap_err()));
+        drop(lease);
+        assert_eq!(room.taken(), 0);
+    }
+
+    /// How often something is tried that fails each time, for `why` after so
+    /// many times.
+    async fn tries(why: fn(usize) -> Fault) -> usize {
+        let (all, tried) = ([&[1, 2][..]], AtomicUsize::new(0));
+        let sums = done(&all, |_| {
+            let why = why(tried.fetch_add(1, Ordering::Relaxed));
+            Box::pin(ready(Err::<(), _>(Broken::Fault(why).into())))
+        });
+        assert!(sums.await.is_err());
+        tried.into_inner()
+    }
+
+    #[tokio::test]
+    async fn what_fails_otherwise_is_not_done_again() {
+        assert_eq!(tries(|_| Fault::NoProperties).await, 1);
+        let later = tries(|before| match before {
+            0 => Fault::Crowded,
+            _ => Fault::NoProperties,
+        });
+        assert_eq!(later.await, 2, "once more, and no half");
     }
 }
