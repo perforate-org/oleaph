@@ -44,7 +44,6 @@ repeated-logic a = (a ^ (a >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9); a = (a ^
 repeated-logic a.and_then(|(b, c)| d.table(b)?.column(c))
 repeated-logic a.and_then(|a| Self::from_bytes(&a).ok())
 repeated-logic a.extend([b.near, b.far, b.walk].into_iter().flatten()); a.extend(b.own())
-repeated-logic a.extend(b.asked.take().map(|c| (b.owner, c))); b.write(d.facts_mut())
 repeated-logic a.extend_from_slice(&b.get().to_le_bytes()); c.encode(a)
 repeated-logic a.filter(|b| !is_new(*b))
 repeated-logic a.filter(|b| b.assurance() == Assurance::Cft)
@@ -84,15 +83,17 @@ repeated-logic if a.overnoted() == Overnoted::Over { return Err(Refused::Metadat
 repeated-logic if let Some(a) = &mut self.trail { a.leap(b.height(), self.reached.time()) }; c.leapt = Some(b.height())
 repeated-logic if let Some(a) = b.waits { self.pause(&mut c, a).await? }
 repeated-logic if matches!(self.health, Health::Poisoned) { return Err(Error::Poisoned) }
+repeated-logic key_of(a).ok_or(FieldError::Order)?
 repeated-logic know(a, b.iter().copied().map(Owner::Edge)).await?; for c in &b { a.facts_mut().remove_edge(*c) }
 repeated-logic let (a, b) = c.into_parts(); a.release(&mut self.space)?; b.release(&mut self.space)?
-repeated-logic let Command::Call(a) = Command::decode(b.bytes()?)? else { return Err(DecodeError::Invalid) }
+repeated-logic let Command::Call(a) = Command::decode(ASKED, b.bytes()?)? else { return Err(DecodeError::Invalid) }
 repeated-logic let Some(a) = b.next() else { return Err(c) }; self.shards.pause(a).await
 repeated-logic let [_, _, _, _, a @ ..] = b.to_bits().to_be_bytes(); NodeId::new(b.vgp().get(), u32::from_be_bytes(a))
 repeated-logic let a = Index::new(b.read()?); let c = Term::new(b.read()?); Ok(Position::new(a, c))
 repeated-logic let a = NodeId::new(b.read()?); if c.last().is_some_and(|d| *d >= a) { return Err(DecodeError::Invalid) }
 repeated-logic let a = ShardId::new(b.read()?); if c.last_key_value().is_some_and(|(d, _)| *d >= a) { return Err(DecodeError::Invalid) }
 repeated-logic let a = b(c)?; if d.last().is_some_and(|e| *e >= a) { return Err(DecodeError::Invalid) }; let f = d.insert(a)
+repeated-logic let a = b.0.last_key_value(); if a.is_some_and(|(a, _)| *a >= c) { return Err(DecodeError::Invalid) }
 repeated-logic let a = b.file_name().and_then(|c| c.to_str()?.parse().ok()); if a.is_some_and(|a| !d.contains(&ShardId::new(a))) { drop(fs::remove_dir_all(b)) }
 repeated-logic let a = b.get(&c).ok_or(Unendorsed::NoReplica(c))?; if a.vouchers().committee().key(a.node()).is_none() { return Err(Unendorsed::Stranger(c)) }
 repeated-logic let a = b.get(&c).ok_or(Unrecorded::NoReplica(c))?; if a.vouchers().committee().key(a.node()).is_none() { return Err(Unrecorded::Stranger(c)) }
@@ -117,14 +118,15 @@ repeated-logic let mut a = BTreeSet::new(); for _ in (0..read_count(b)?) { let c
 repeated-logic let mut a = BTreeSet::new(); for c in &mut b { mentions(c, &mut a) }
 repeated-logic let mut a = Reader::new(b); let c = a.read::<u8>()?; if c != FORMAT { return Err(DecodeError::Version(c)) }
 repeated-logic let mut a = Vec::new(); for (c, d) in b { a.extend(d.chunks(MOST_LATEST).map(|e| (c, e.to_vec()))) }; Ok(a)
+repeated-logic let mut a = Vec::new(); for (c, d) in b { put_bytes(&mut a, c)?; put_bytes(&mut a, d)? }; Ok(a)
 repeated-logic let mut a = Vec::new(); for c in fs::read_dir(b)? { for d in fs::read_dir(c?.path())? { a.push(d?.path()) } }; Ok(a)
 repeated-logic let mut a = Vec::with_capacity(b.len()); for d in c { match d.join() { Ok(e) => a.extend(e?), Err(f) => std::panic::resume_unwind(f) } }
 repeated-logic let mut a = [0; N]; for b in &mut a { let (c, d) = (e.next()??, e.next()??); *b = u8::try_from(c.checked_mul(16)?.checked_add(d)?).ok()? }
 repeated-logic let mut a = self.references.iter(); self.key(b).is_some() || a.any(|c| c.name() == b) || self.condition(b).is_some()
+repeated-logic match (a, b) { (Rows::Nodes(c), Seen::Node(d, _)) => d.contains(&c), (Rows::Edges(c), Seen::Edge(e, _)) => c == e, (Rows::Nodes(_), Seen::Edge(..)) | (Rows::Edges(_), Seen::Node(..)) => false }
 repeated-logic match a { Ok(a) => Ok(Some(a)), Err(b) if b.kind() == io::ErrorKind::NotFound => Ok(None), Err(b) => Err(b) }
 repeated-logic match a { Refusal::ReadOnly => Self::ReadOnly, Refusal::Undeclared | Refusal::NotAnInteger | Refusal::Overflow => Self::Undeclared }
 repeated-logic match a.read::<u8>()? { 0 => None, 1 => Some(a.bytes()?.to_vec()), b => return Err(DecodeError::Tag(b)) }
-repeated-logic match self { Self::Nodes(a) => b.nodes_show(a, c), Self::Edges(a) => b.edge_shows(a, c) }
 repeated-logic matches!(**a, Order::Command(_) | Order::Batch(_))
 repeated-logic matches!(a, Call::Txn(..) | Call::Deliver(..))
 repeated-logic matches!(self, Self::Whole | Self::Founding)
@@ -141,6 +143,7 @@ repeated-logic self.keys.versions(a, Depth::last(self.version))?
 repeated-logic self.locks.encode(a)?; self.procedures.encode(a)?; self.transit.encode(a)
 repeated-logic self.looking.lock().map_err(|| io::Error::other("a hold panicked"))?
 repeated-logic self.lose(); self.recorder.get_mut().lose(); drop(mem::take(&mut self.state))
+repeated-logic self.nodes(a).and_then(|b| self.0.table(b))
 repeated-logic self.shards.assurance(a) != Some(Assurance::Cft)
 repeated-logic self.shards.assurance(a) == Some(Assurance::Cft)
 repeated-logic self.stage == Stage::Declared
