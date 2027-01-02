@@ -23,8 +23,15 @@ const NO_CHANGE: u8 = 0;
 const SOME_CHANGE: u8 = 1;
 
 /// A command longer than the `u32` length prefix holds.
-pub(crate) fn too_long(len: usize) -> io::Error {
+fn too_long(len: usize) -> io::Error {
     io::Error::other(format!("{len} bytes or items are too many to encode"))
+}
+
+/// Appends how many items there are to `out`, as goes before a list of them.
+pub(crate) fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
+    let count = u32::try_from(count).map_err(|_| too_long(count))?;
+    out.extend_from_slice(&count.to_le_bytes());
+    Ok(())
 }
 
 /// Appends `values` to `out`, little-endian.
@@ -154,8 +161,7 @@ impl Entry {
         out: &mut Vec<u8>,
         mut passed: impl FnMut(&mut Vec<u8>) -> io::Result<()>,
     ) -> io::Result<()> {
-        let count = u32::try_from(entries.len()).map_err(|_| too_long(entries.len()))?;
-        out.extend_from_slice(&count.to_le_bytes());
+        put_count(out, entries.len())?;
         for entry in entries {
             entry.encode(out)?;
             passed(out)?;
@@ -889,15 +895,13 @@ impl Fast {
 
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         encode_id(self.id, out);
-        let count = u32::try_from(self.keys.len()).map_err(|_| too_long(self.keys.len()))?;
-        out.extend_from_slice(&count.to_le_bytes());
+        put_count(out, self.keys.len())?;
         for key in &self.keys {
             put_bytes(out, key).map_err(|_| too_long(key.len()))?;
         }
         put_bytes(out, &self.command).map_err(|_| too_long(self.command.len()))?;
         let given_up: Vec<u64> = self.given_up.clone().into_iter().collect();
-        let given_up_count = u32::try_from(given_up.len()).map_err(|_| too_long(given_up.len()))?;
-        out.extend_from_slice(&given_up_count.to_le_bytes());
+        put_count(out, given_up.len())?;
         for seq in given_up {
             out.extend_from_slice(&seq.to_le_bytes());
         }

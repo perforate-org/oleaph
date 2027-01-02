@@ -18,7 +18,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::footprint::Footprint;
 use super::{Chunk, Mark, Span};
-use crate::log::{Base, put_u64s, too_long};
+use crate::log::{Base, put_count, put_u64s};
 use crate::position::{Index, Position, Term};
 
 const OFFER: u8 = 16;
@@ -209,12 +209,6 @@ fn rest(reader: &mut Reader<'_>) -> Result<Rest, DecodeError> {
 
 fn mark(reader: &mut Reader<'_>) -> Result<Mark, DecodeError> {
     Ok(Mark::new(reader.bytes()?.to_vec()))
-}
-
-fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
-    let count = u32::try_from(count).map_err(|_| too_long(count))?;
-    out.extend_from_slice(&count.to_le_bytes());
-    Ok(())
 }
 
 /// As many as `reader` says it holds, each as `read` reads it.

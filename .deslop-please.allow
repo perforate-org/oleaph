@@ -150,7 +150,6 @@ repeated-logic std::str::from_utf8(a.bytes()?).map_err(|| DecodeError::Invalid)
 repeated-logic str::from_utf8(a.bytes()?).map_err(|| DecodeError::Invalid)
 repeated-logic tag(&text(&a), "Code") == Some("NoSuchKey")
 repeated-logic u32::try_from(a).unwrap_or(u32::MAX)
-repeated-logic u32::try_from(a.len()).map_err(|| too_long(a.len()))?
 repeated-logic u64::try_from(a).unwrap_or(u64::MAX)
 repeated-logic usize::try_from(a).map_err(|| DecodeError::Invalid)
 repeated-logic usize::try_from(a).unwrap_or(usize::MAX)

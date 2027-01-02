@@ -1,6 +1,7 @@
 //! How long a member waits: for leaders, and for a command to carry.
 
 use super::*;
+use crate::dag::core::rest::LINGERS;
 
 /// The first blocks of `nodes`, each as a member of its own makes it.
 fn firsts(nodes: &[u64]) -> Vec<Block> {
@@ -175,7 +176,7 @@ fn a_member_that_makes_one_block_halts_until_it_is_told_to_go_on() {
 }
 
 /// A member of a committee all of whose members lead every round, that
-/// rests 5000 nanoseconds after its last command.
+/// may linger 5000 nanoseconds after its last command.
 fn lingering(node: u64) -> Config {
     resting(node).led_by_all().paced(Cadence::new(
         Duration::from_nanos(1),
@@ -191,20 +192,35 @@ fn a_member_that_lingers_carries_a_command_with_its_next_block_and_rests_later()
     let second = |member: fn(u64) -> Config| {
         let mut network = Network::of(CALM, &[], member);
         network.act(0, Event::given(command(1, 3)));
-        let _rests = network.rest_within(300);
+        let _rests = network.rest_within(110);
         let round = network.seats[0].core.round().get();
         network.act(0, Event::given(command(2, 3)));
         network.run(round + 1);
         let block = made(&network, 1, round + 1);
         let carried = block.batch().commands().cloned().collect::<Vec<_>>();
         network.rest();
-        (carried, network.clock)
+        carried
     };
     // Resting at once, the first block after carries nothing.
-    let (rested, _) = second(resting);
-    assert_eq!(rested, []);
-    let (lingered, clock) = second(lingering);
-    assert_eq!(lingered, [command(2, 3)]);
-    // And it rests in the end.
-    assert!(clock > 5_000, "{clock}");
+    assert_eq!(second(resting), []);
+    assert_eq!(second(lingering), [command(2, 3)]);
+}
+
+#[test]
+fn a_member_lingers_for_few_rounds_however_long_it_may() {
+    fn patient(node: u64) -> Config {
+        let brief = Duration::from_nanos(1);
+        let cadence = Cadence::new(brief, brief, Duration::from_secs(3_600));
+        resting(node).led_by_all().paced(cadence)
+    }
+    // How many rounds a command takes until all rest.
+    let rounds = |member: fn(u64) -> Config| {
+        let mut network = Network::of(CALM, &[], member);
+        network.act(0, Event::given(command(1, 3)));
+        network.rest();
+        network.seats[0].core.round().get()
+    };
+    let [least, lingered] = [rounds(resting), rounds(patient)];
+    assert!(lingered > least, "{least}, {lingered}");
+    assert!(lingered <= least + LINGERS + 2, "{least}, {lingered}");
 }
