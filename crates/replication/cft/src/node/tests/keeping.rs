@@ -8,8 +8,15 @@ use crate::node::imager::{self, Busy, Imager, Job, Served};
 use crate::node::{Kept, Strain, Upkeep};
 
 /// What a [`Record`]'s machine has to do on its disk, and how far it is behind.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct Chores(Arc<Mutex<(Vec<Chore>, Strain)>>);
+
+/// None, and no strain.
+impl Default for Chores {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new((Vec::new(), Strain::NONE))))
+    }
+}
 
 impl Chores {
     /// The next, which comes to what it says.

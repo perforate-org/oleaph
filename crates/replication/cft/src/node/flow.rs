@@ -198,8 +198,15 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
-    use super::{Allowed, Flow, LEAST, SUPPOSED};
+    use std::collections::BTreeSet;
+    use std::num::NonZeroU64;
+
+    use oleaph_consensus::NodeId;
+
+    use super::{Allowed, COUNTS, Flow, LEAST, SUPPOSED};
     use crate::core::Time;
+    use crate::members::Members;
+    use crate::node::Strain;
 
     #[test]
     fn what_images_take_a_second_is_learned_from_large_ones() {
@@ -214,12 +221,55 @@ mod tests {
         assert_eq!(flow.drain, (32 << 20) + (8 << 20), "16 MiB a second");
     }
 
+    /// What n1 allows at `now`, which leads n2 and n3 and has logged `grew` bytes
+    /// past its image.
+    fn leads(flow: &mut Flow, grew: u64, now: u64) -> Option<u64> {
+        let all: BTreeSet<NodeId> = (1..=3).map(NodeId::new).collect();
+        let others: BTreeSet<NodeId> = all.iter().skip(1).copied().collect();
+        let members = Members::new(all.clone(), BTreeSet::new());
+        let me = *all.first().unwrap();
+        flow.leads((me, grew), (&members, &others), Time::from_millis(now));
+        flow.allowed().rate().map(NonZeroU64::get)
+    }
+
+    #[test]
+    fn a_leader_takes_half_more_than_its_disk_does_and_less_for_its_strain() {
+        let mut flow = Flow::new(1_000);
+        assert_eq!(leads(&mut flow, 750, 0), None, "no strain");
+        let most = SUPPOSED + (SUPPOSED >> 1);
+        assert_eq!(leads(&mut flow, 750 + 300, 0), Some(most >> 2), "400");
+        flow.drain = 0;
+        assert_eq!(leads(&mut flow, 750 + 300, 0), Some(LEAST));
+    }
+
+    #[test]
+    fn what_a_follower_told_counts_two_seconds() {
+        let mut flow = Flow::new(1_000);
+        for other in [2, 3] {
+            let other = NodeId::new(other);
+            flow.hears(other, Strain::MOST, Time::from_millis(5));
+        }
+        assert!(leads(&mut flow, 0, 5 + COUNTS - 1).is_some(), "still");
+        assert_eq!(leads(&mut flow, 0, 5 + COUNTS), None, "no more");
+    }
+
+    #[test]
+    fn a_follower_tells_of_its_strain_until_it_told_that_it_has_none() {
+        let mut flow = Flow::new(1_000);
+        assert_eq!(flow.follows(0), None, "there is none to tell of");
+        let strained = flow.follows(900);
+        assert!(strained > Some(Strain::NONE), "{strained:?}");
+        assert_eq!(flow.follows(900), strained, "again, as it counts a while");
+        assert_eq!(flow.follows(0), Some(Strain::NONE), "it has none now");
+        assert_eq!(flow.follows(0), None, "its leader knows");
+    }
+
     #[test]
     fn what_is_allowed_is_read_by_whoever_shares_it() {
         let allowed = Allowed::default();
         assert_eq!(allowed.rate(), None);
         let shared = allowed.clone();
-        allowed.set(std::num::NonZeroU64::new(LEAST));
-        assert_eq!(shared.rate().map(std::num::NonZeroU64::get), Some(LEAST));
+        allowed.set(NonZeroU64::new(LEAST));
+        assert_eq!(shared.rate().map(NonZeroU64::get), Some(LEAST));
     }
 }
