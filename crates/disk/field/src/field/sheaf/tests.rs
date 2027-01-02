@@ -6,6 +6,7 @@ use std::path::Path;
 
 use oleaph_crypto::merkle::Digest;
 
+use super::Content;
 use crate::{Bounds, Field, FieldError, FieldId, Fields, Naming};
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
@@ -200,4 +201,44 @@ fn no_sheaf_goes_while_one_may_need_it() {
     );
     again.sweep(&[]).unwrap();
     assert_eq!(files(dir.path(), ""), (0, 0));
+}
+
+/// A sheaf whose field was not written after it goes as the directory is swept.
+#[test]
+fn a_sheaf_that_no_field_came_after_is_swept() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("00000003.sheaf"), "laid").unwrap();
+    let mut fields = Fields::open(dir.path(), Bounds::ALL, &[], Naming::WHOLE).unwrap();
+    take(&mut fields, 0..0, vec![(vec![1], Some(noise(1, 900)))]);
+    assert_eq!(files(dir.path(), ".sheaf").0, 2);
+    fields.sweep(&[]).unwrap();
+    assert_eq!(files(dir.path(), ".sheaf").0, 1);
+    assert_eq!(fields.get(&[1]).unwrap(), Some(noise(1, 900)));
+}
+
+/// What a field takes is what its pages do, and a long content counts for
+/// little in it, whether it lies somewhere already or not.
+#[test]
+fn a_long_content_weighs_less_than_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fields = Fields::open(dir.path(), Bounds::ALL, &[], Naming::WHOLE).unwrap();
+    let (short, long) = (noise(1, 100), noise(2, 4_000));
+    let held = [&short, &long].map(|held| Some(held.clone()));
+    take(
+        &mut fields,
+        0..0,
+        [vec![1], vec![2]].into_iter().zip(held).collect(),
+    );
+
+    let id = fields.ids().next().unwrap();
+    let path = dir.path().join(format!("{:08x}.field", id.get()));
+    let pages = fields.size(0);
+    assert!(pages > 100, "{pages} bytes");
+    assert!(pages <= std::fs::metadata(&path).unwrap().len());
+
+    let (field, ..) = Field::open(&path, id, Naming::WHOLE).unwrap();
+    let laid = field.contents(0).unwrap();
+    let weights: Vec<usize> = laid.iter().map(|(_, held)| held.weight()).collect();
+    assert_eq!(weights, [100, 1_048]);
+    assert_eq!(Content::Here(long.into()).weight(), 1_048);
 }
