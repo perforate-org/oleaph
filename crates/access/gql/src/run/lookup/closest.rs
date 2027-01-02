@@ -4,7 +4,7 @@
 use oleaph_graph::GlobalVertexId;
 
 use super::nearest::question::criterion;
-use super::worded::Rest;
+use super::worded::{Left, Rest};
 use super::{MORE, vertices};
 use crate::catalog::index::farness::from_there_on;
 use crate::catalog::index::scoring::{
@@ -43,13 +43,13 @@ impl Turn {
         row: &Row,
     ) -> Result<Self, Fault> {
         let rest = Rest::of(&row.held(closest.rest).value());
-        let rest = rest.unwrap_or_else(|| Rest::new(f64::NEG_INFINITY, Some(closest.first)));
+        let rest = rest.unwrap_or_else(|| Rest::new(f64::NEG_INFINITY, Left::Best(closest.first)));
         let to = sight.eval(&closest.to, row)?;
         // What is no such vector is for whoever works out how far it is to refuse.
         let to = Vector::of(&to).and_then(|to| closest.shape.fit(to.numbers()));
-        let look = match to.filter(|_| rest.most().is_some()) {
-            None => None,
-            Some(to) => {
+        let look = match (to, rest.left()) {
+            (None, _) | (_, Left::Others) => None,
+            (Some(to), Left::Best(_)) => {
                 let criterion = criterion(sight, row, (asked, &closest.among.beside))?;
                 let counted = criterion.filter(|_| !asked.is_empty());
                 let counted = counted.map_or_else(Population::all, Population::whose);
@@ -66,12 +66,15 @@ impl Turn {
     /// What the index of `closest` is to be asked for it.
     fn scoring(&self, closest: &Closest) -> Option<Scoring> {
         let (to, counted) = self.look.as_ref()?;
+        let Left::Best(most) = self.rest.left() else {
+            return None;
+        };
         Some(Scoring {
             looks: vec![Look {
                 index: closest.index,
                 topic: Topic::Vector(to.clone(), closest.shape.likeness()),
             }],
-            among: Among::Best(self.rest.most()?),
+            among: Among::Best(most),
             counted: counted.clone(),
         })
     }
@@ -122,6 +125,12 @@ async fn told<G: Graph>(
     Ok(told.collect())
 }
 
+/// Whether an index that was `asked` for so many of the best `told` of as many, so that
+/// it may have more.
+fn is_full(told: &Told, asked: u32) -> bool {
+    usize::try_from(asked).is_ok_and(|asked| told.len() >= asked)
+}
+
 /// What `turn` is given next, where the index `told` of these, if of any.
 async fn next<G: Graph>(
     known: &mut Known<'_, G>,
@@ -131,22 +140,19 @@ async fn next<G: Graph>(
     let (mut vertices, fit) = match &told {
         None => (vertices(known, Some(closest.among.label)).await?, None),
         Some(found) => {
-            let most = turn
-                .rest
-                .most()
-                .and_then(|asked| usize::try_from(asked).ok());
-            let is_full = most.is_some_and(|most| found.len() >= most);
-            let last = found.last().filter(|_| is_full);
-            let fit = last.map_or(f64::INFINITY, |(_, score)| {
-                from_there_on(closest.shape.likeness(), *score)
-            });
-            let more = turn.rest.most().filter(|_| is_full);
-            let more = more.map(|asked| asked.saturating_mul(MORE));
-            (there(known, closest, found).await?, Some((fit, more)))
+            let (fit, left) = match (turn.rest.left(), found.last()) {
+                (Left::Best(asked), Some((_, score))) if is_full(found, asked) => {
+                    // Once no more can be asked for, all vertices of the label are looked at.
+                    let more = asked.checked_mul(MORE).map_or(Left::Others, Left::Best);
+                    (from_there_on(closest.shape.likeness(), *score), more)
+                }
+                _ => (f64::INFINITY, Left::Others),
+            };
+            (there(known, closest, found).await?, Some((fit, left)))
         }
     };
     vertices.retain(|vertex| !turn.rest.has(*vertex));
-    let rest = fit.map(|(fit, more)| turn.rest.after(fit, more, &vertices));
+    let rest = fit.map(|(fit, left)| turn.rest.after(fit, left, &vertices));
     Ok((vertices, rest))
 }
 
@@ -175,7 +181,7 @@ pub(in crate::run) async fn closest<G: Graph>(
                 let Turn { row, look, .. } = turn;
                 again.extend(rest.map(|rest| Turn {
                     row,
-                    look: look.filter(|_| rest.most().is_some()),
+                    look: look.filter(|_| matches!(rest.left(), Left::Best(_))),
                     rest,
                 }));
                 continue;
