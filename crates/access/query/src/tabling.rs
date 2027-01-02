@@ -15,7 +15,7 @@ use oleaph_gql::{
     Alteration, Binds, Catalog, Column, Condition, Defining, Definition, Dependents, Fallout,
     Fault, IndexChange, Key, Mark, More, Name, Occasion, Openness, Otherwise, Reference,
     Relabelling, Remark, Rows, Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, adopted,
-    apart, unenumerated,
+    apart, taught, triggered, unenumerated, untaught, untriggered,
 };
 
 use crate::catalogs::Error;
@@ -221,6 +221,18 @@ impl<L: Site> Tabling<L> {
             }
             TableChange::Blank(rows) => apart(|| self.blank(*rows)).await,
             TableChange::Unshow(name, ..) => self.viewed(|held| held.unshow(name)).await,
+            TableChange::Teach(callee, function, instead) => {
+                self.viewed(|held| taught(held, (callee, function), *instead))
+                    .await
+            }
+            TableChange::Unteach(callee, ..) => self.viewed(|held| untaught(held, callee)).await,
+            TableChange::Trigger(rows, trigger, instead) => {
+                self.viewed(|held| triggered(held, (*rows, trigger), *instead))
+                    .await
+            }
+            TableChange::Untrigger(rows, name, ..) => {
+                self.viewed(|held| untriggered(held, *rows, name)).await
+            }
             TableChange::Enumerate(name, labels) => {
                 let _latest = self.with(|held| held.enumerate(name, labels)).await?;
                 Ok(())

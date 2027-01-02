@@ -46,6 +46,9 @@ mod vertex;
 mod view;
 mod wire;
 
+/// The level by which every committee does commands.
+const LEVEL: oleaph_levels::Level = oleaph_levels::Level::FIRST;
+
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
     Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, NextKey, Signatures,

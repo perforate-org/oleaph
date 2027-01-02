@@ -1,8 +1,6 @@
 //! Stopping what another connection runs, as Ctrl-C in `psql` asks.
 
 use std::collections::BTreeMap;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use futures_util::future::BoxFuture;
@@ -22,9 +20,9 @@ pub(crate) struct Running(Mutex<BTreeMap<Key, Arc<Stop>>>);
 struct Stop {
     /// Someone asks for it.
     asked: Notify,
-    /// It runs longer than it may.
+    /// It runs longer than it may, and this is said of it.
     late: Notify,
-    is_late: AtomicBool,
+    why: Mutex<Option<Refusal>>,
 }
 
 /// One of them, for as long as it is kept.
@@ -92,17 +90,18 @@ impl Entry {
     /// dropped at any point looks at it wherever it may be.
     pub(crate) fn stopped(&self) -> impl Future<Output = Refusal> + '_ {
         let (asked, late) = (self.stop.asked.notified(), self.stop.late.notified());
-        let is_late = self.stop.is_late.load(Ordering::Acquire);
+        let why = self.stop.why.lock().clone();
         async move {
-            let why = if is_late {
-                LATE
-            } else {
-                tokio::select! {
-                    () = asked => "canceling statement due to user request",
-                    () = late => LATE,
-                }
-            };
-            Refusal::new(State::Canceled, why)
+            if let Some(why) = why {
+                return why;
+            }
+            tokio::select! {
+                () = asked => {}
+                () = late => {}
+            }
+            self.stop.why.lock().clone().unwrap_or_else(|| {
+                Refusal::new(State::Canceled, "canceling statement due to user request")
+            })
         }
     }
 
@@ -133,27 +132,25 @@ impl Entry {
 pub(crate) struct Timer(Arc<Stop>);
 
 impl Timer {
-    /// What `work` comes to, which is stopped as soon as it may be after `limit`.
+    /// What `work` comes to, which is stopped as soon as it may be after `limit`, for
+    /// what that says.
     pub(crate) async fn during<T>(
         self,
-        limit: impl Future<Output = ()>,
-        mut work: Pin<Box<impl Future<Output = T>>>,
+        limit: impl Future<Output = Refusal>,
+        mut work: BoxFuture<'_, T>,
     ) -> T {
-        tokio::select! {
+        let why = tokio::select! {
             biased;
             done = &mut work => return done,
-            () = limit => {}
-        }
-        self.0.is_late.store(true, Ordering::Release);
+            why = limit => why,
+        };
+        *self.0.why.lock() = Some(why);
         self.0.late.notify_waiters();
         let done = work.await;
-        self.0.is_late.store(false, Ordering::Release);
+        *self.0.why.lock() = None;
         done
     }
 }
-
-/// What is said of what runs longer than it may.
-const LATE: &str = "canceling statement due to statement timeout";
 
 impl Drop for Entry {
     fn drop(&mut self) {
@@ -206,14 +203,14 @@ mod tests {
         assert!(one.stopped().now_or_never().is_none());
         // What runs too long is stopped wherever it looks, and what comes after runs.
         let endless = Box::pin(one.unless_stopped(pending::<Result<(), Refusal>>()));
-        let late = one.timer().during(ready(()), endless).now_or_never();
-        let said = "canceling statement due to statement timeout";
-        assert_eq!(late, Some(Err(Refusal::new(State::Canceled, said))));
+        let why = || Refusal::new(State::Canceled, "too long");
+        let late = one.timer().during(ready(why()), endless).now_or_never();
+        assert_eq!(late, Some(Err(why())));
         let looks = Box::pin(async {
             yield_now().await;
             one.stopped().now_or_never().is_some()
         });
-        let looked = one.timer().during(ready(()), looks);
+        let looked = one.timer().during(ready(why()), looks);
         assert_eq!(looked.now_or_never(), Some(true));
         assert!(one.stopped().now_or_never().is_none());
         drop((one, two));

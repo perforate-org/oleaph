@@ -84,4 +84,4 @@ pub use naming::Naming;
 pub use oleaph_crypto::merkle::Written;
 pub use page::{Held, Long, Page};
 pub use strip::StripName;
-pub use tending::{cut, leaves, plant, replant, tend};
+pub use tending::{cut, leaves, plant, replant, sow, tend};

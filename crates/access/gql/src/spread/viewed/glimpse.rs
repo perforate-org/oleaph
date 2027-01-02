@@ -1,11 +1,14 @@
 //! What someone sees of what was changed of a graph.
 
+use std::sync::Arc;
+
 use lara_graph::NodeLabel;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
 
 use super::{Held, Met, Names, Viewed};
 use crate::catalog::permit::visible::Visible;
+use crate::catalog::table::Rows;
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;
 use crate::run::facts::Facts;
@@ -72,11 +75,16 @@ impl<G: Graph> Viewed<'_, G> {
             Owner::Node(_) => None,
             Owner::Edge(edge) => Some(edge),
         });
-        Ok(self.met(|met| {
+        let visible = self.visible;
+        let mut seen = self.met(|met| {
             met.edges.extend(seen);
-            let visible = self.visible;
             since.seen_by(view.catalog(), &Glimpse { met, visible })
-        }))
+        });
+        if !since.reactions().is_empty() {
+            let shows = |rows: Rows, property| rows.are_shown(visible, property);
+            seen = seen.reacting(Arc::new(since.reactions().seen(shows)));
+        }
+        Ok(seen)
     }
 
     /// Those labels of `vertex` that are seen, once it was looked at.

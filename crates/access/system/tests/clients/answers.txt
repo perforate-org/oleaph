@@ -589,6 +589,7 @@ id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 2206 | regtype | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 2211 | regtypein | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
 2210 | _regclass | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2205 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 2211 | _regtype | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2206 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+2249 | record | 11 | 10 | -1 | false | p | P | false | true | , | 0 | - | 0 | 0 | record_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
 2950 | uuid | 11 | 10 | 16 | false | b | U | false | true | , | 0 | - | 0 | 2951 | uuid_in | - | - | - | - | - | - | c | p | false | 0 | -1 | 0 | 0 | - | - | -
 2951 | _uuid | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2950 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 3614 | tsvector | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 3643 | tsvectorin | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
@@ -970,11 +971,13 @@ ann
 1247 | 4090 | _regnamespace | 11 | - | {=U/ann,ann=U/ann} | 10 | 4089 | 0 |   | b | true | true
 1247 | 16376 | vector | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
 1247 | 16377 | _vector | 11 | - | {=U/ann,ann=U/ann} | 10 | 16376 | 0 |   | b | true | true
+1247 | 2249 | record | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | p | true | false
 1247 | 603979776 | person | 2200 | - | {=U/ann,ann=U/ann} | 10 | 0 | 335544320 | r | c | true | false
 1247 | 603979777 | _person | 2200 | - | {=U/ann,ann=U/ann} | 10 | 603979776 | 0 |   | b | true | true
 1247 | 738197504 | knows | 2200 | - | {=U/ann,ann=U/ann} | 10 | 0 | 469762048 | r | c | true | false
 1247 | 738197505 | _knows | 2200 | - | {=U/ann,ann=U/ann} | 10 | 738197504 | 0 |   | b | true | true
 -- pg_dump, 172
+2612 | 13498 | plpgsql | true | 0 | 0 | 0 | - | {=U/ann,ann=U/ann} | 10
 -- pg_dump, 173
 -- pg_dump, 174
 -- pg_dump, 175

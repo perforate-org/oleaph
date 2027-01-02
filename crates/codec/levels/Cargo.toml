@@ -1,0 +1,20 @@
+[package]
+name = "oleaph-levels"
+description = "The levels by which a cluster goes from one release of Oleaph to the next, and back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-codec.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

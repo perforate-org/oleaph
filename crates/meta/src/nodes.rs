@@ -6,6 +6,7 @@ pub(crate) mod absence;
 pub(crate) mod announcement;
 pub(crate) mod image;
 pub mod keepers;
+pub(crate) mod levels;
 pub(crate) mod place;
 pub(crate) mod placement;
 #[cfg(feature = "bft")]

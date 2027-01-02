@@ -8,6 +8,7 @@ use oleaph_data::PropertyId;
 
 use super::conditions::{of_columns, under};
 use super::types::Relabelling;
+use super::views::functions;
 use super::{TableChange, Unmade, column, free, missing, name, plain, refused, types};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
@@ -116,6 +117,17 @@ fn turned(name: &Name, domain: Domain, catalog: &Catalog) -> Result<TableChange,
     Ok(TableChange::Relabel(relabelling))
 }
 
+/// What takes the `rule` of the domain `called` away by what `catalog` has; `None` when it
+/// has no such one.
+pub(super) fn unruled(called: &Name, rule: &Name, catalog: &Catalog) -> Option<Relabelling> {
+    let (called, there) = found(called, catalog).ok()?;
+    let mut checks = there.checks().to_vec();
+    checks.retain(|check| check.name() != rule);
+    let domain = there.clone().checking(checks);
+    // What the others say holds as it did.
+    Some(Relabelling::confine(called.clone(), domain))
+}
+
 /// `domain`, which is called `called`, with `check` as well.
 fn ruled(
     domain: Domain,
@@ -136,7 +148,9 @@ fn ruled(
     // The clause of any column says what types it names.
     let clause = of_columns(check.holds(), |_| Ok(PropertyId::new(0)))?;
     let types = clause.types().to_vec();
-    checks.push(Check::new(own, check.holds().written().to_owned(), types));
+    let written = check.holds().written().to_owned();
+    let calls = functions::called(&written, catalog);
+    checks.push(Check::new(own, written, types).calling(calls));
     Ok(domain.checking(checks))
 }
 

@@ -48,6 +48,9 @@ pub(crate) enum Change {
     /// Something of its own for each row in each of these places, as beside
     /// it.
     Mint(Vec<(Slot, Mint)>),
+    /// What the triggers of a table make of a row that is to be added to it. A row goes that
+    /// they leave out.
+    React(Made),
     /// A new vertex for each row.
     Node {
         /// Where the row has it from now on.
@@ -56,6 +59,8 @@ pub(crate) enum Change {
         labels: Vec<NodeLabel>,
         /// Its properties.
         properties: Fresh,
+        /// What triggers made of it before, where they did.
+        made: Option<Made>,
     },
     /// A new edge for each row.
     Edge {
@@ -67,6 +72,8 @@ pub(crate) enum Change {
         label: EdgeLabel,
         /// The vertex it enters.
         to: Slot,
+        /// Those of its ends that are new too: there is no edge where one was left out.
+        ends: Vec<Slot>,
         /// Its properties.
         properties: Fresh,
     },
@@ -81,6 +88,28 @@ pub(crate) enum Change {
     /// None, unless there is something in this place: a path that an edge to
     /// add would close to a cycle.
     Close(Slot),
+}
+
+/// A row of a table that its triggers see before it is added.
+#[derive(Debug, Clone)]
+pub(crate) struct Made {
+    /// Where the record is of what it was to have.
+    pub asked: Slot,
+    /// And of what it has by them.
+    pub kept: Slot,
+    /// The label of the table.
+    pub label: NodeLabel,
+    /// The columns, by what the records call them.
+    pub columns: Arc<[(String, PropertyId)]>,
+}
+
+/// What becomes of a row for which a trigger has a change not be done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// It stays, with nothing in the place of something new.
+    Kept,
+    /// It goes.
+    Dropped,
 }
 
 /// The properties of something new.
@@ -109,6 +138,18 @@ pub(crate) struct Merge {
     pub on_match: Vec<(Slot, Rewrite)>,
     /// And of the others.
     pub on_create: Vec<(Slot, Rewrite)>,
+}
+
+impl Merge {
+    /// The places that it reads or fills, but for its expressions.
+    pub(super) fn places(&self) -> Vec<Slot> {
+        let new = self.new.iter().flat_map(|(slot, change)| {
+            let places = change.places().into_iter();
+            places.chain([*slot])
+        });
+        let written = self.on_match.iter().chain(&self.on_create);
+        new.chain(written.map(|(slot, _)| *slot)).collect()
+    }
 }
 
 /// What tells what a [`Merge`] makes for one row from what it makes for others.
@@ -170,6 +211,23 @@ impl Rewrite {
 }
 
 impl Change {
+    /// The places that it reads or fills, but for its expressions.
+    pub(super) fn places(&self) -> Vec<Slot> {
+        match self {
+            Self::Mint(all) => all.iter().map(|(slot, _)| *slot).collect(),
+            Self::React(Made { asked, kept, .. }) => vec![*asked, *kept],
+            Self::Node { slot, made, .. } => {
+                let made = made.iter().flat_map(|made| [made.asked, made.kept]);
+                made.chain([*slot]).collect()
+            }
+            Self::Edge { slot, from, to, .. } => vec![*slot, *from, *to],
+            Self::Rewrite(all) => all.iter().map(|(slot, _)| *slot).collect(),
+            Self::Delete(all) => all.iter().map(|(slot, _)| *slot).collect(),
+            Self::Join(nodes, edge) => nodes.iter().copied().chain(*edge).collect(),
+            Self::Close(path) => vec![*path],
+        }
+    }
+
     /// It, where a vertex that gets a label is to be there.
     pub(super) fn enlist(&mut self) {
         let Self::Rewrite(all) = self else {

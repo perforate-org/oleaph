@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cohort::{Cohort, Failing, Person, Share};
+use oleaph_levels::Level;
 
 use super::apps::{install, listing, version};
 use super::{apply, interpreting};
@@ -110,7 +111,7 @@ fn a_get_head_or_query_only_reads_and_the_rest_write() {
         );
         let encoded = Command::Call(call.clone()).encode().unwrap();
         assert_eq!(
-            Command::decode(encoded.payload()).unwrap(),
+            Command::decode(Level::FIRST, encoded.payload()).unwrap(),
             Command::Call(call)
         );
     }
@@ -512,7 +513,7 @@ fn a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads() {
     );
     let encoded = Command::Call(call.clone()).encode().unwrap();
     assert_eq!(
-        Command::decode(encoded.payload()).unwrap(),
+        Command::decode(Level::FIRST, encoded.payload()).unwrap(),
         Command::Call(call.clone())
     );
     let digest = state

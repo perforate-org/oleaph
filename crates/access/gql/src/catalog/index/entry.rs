@@ -454,7 +454,7 @@ impl<'v> Seen<'v> {
     }
 
     /// What it keeps.
-    pub(super) const fn record(self) -> &'v Record {
+    pub(crate) const fn record(self) -> &'v Record {
         match self {
             Self::Node(_, record) | Self::Edge(_, record) => record,
         }

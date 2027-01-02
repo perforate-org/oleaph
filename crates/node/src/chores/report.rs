@@ -118,7 +118,9 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
         .filter(|replica| replica.shard_id() != ShardId::META && replica.duty() == Duty::Mine);
     let today = Day::today();
     for replica in leading {
-        let _reported = meta.report(&Placement::of(&replica)).await?;
+        let _reported = meta
+            .report(&Placement::of(&replica).on(replica.course()))
+            .await?;
         let shard = replica.shard_id();
         let spending = replica.read_local(|state| {
             let kv = state.kv();

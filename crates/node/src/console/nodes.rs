@@ -189,7 +189,7 @@ fn done(outcomes: impl IntoIterator<Item = (ShardId, Result<(), Unchanged>)>) ->
 }
 
 /// `shards`, one after the other.
-fn list<'shards>(shards: impl IntoIterator<Item = &'shards ShardId>) -> String {
+pub(super) fn list<'shards>(shards: impl IntoIterator<Item = &'shards ShardId>) -> String {
     let shards: Vec<String> = shards.into_iter().map(ShardId::to_string).collect();
     shards.join(", ")
 }

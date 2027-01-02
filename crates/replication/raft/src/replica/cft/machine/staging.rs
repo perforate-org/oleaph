@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_levels::Release;
 use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
 use oleaph_storage::{Medium as _, Paged, PagedError, Pages};
 use oleaph_wal::disk;
@@ -45,6 +46,8 @@ impl Staged {
 #[derive(Debug)]
 pub(crate) struct Staging<T> {
     dir: PathBuf,
+    /// Which release goes on from the state.
+    release: Release,
     /// The state, once its head is in, with the snapshot's meta.
     state: Option<(T, Taking)>,
     /// Bytes put in since the last checkpoint.
@@ -62,13 +65,14 @@ impl AsMut<ShardStateOn<Paged>> for Taking {
 }
 
 /// What the snapshot says that the pages in `dir` were last checkpointed of:
-/// `None` when they never were, or do not open.
-pub(crate) fn left_in<T: Meta>(dir: &Path) -> Option<T> {
+/// `None` when they never were, do not open, or `release` cannot go on from
+/// them.
+pub(crate) fn left_in<T: Meta>(dir: &Path, release: Release) -> Option<T> {
     if !Pages::is_checkpointed_at(dir) {
         return None;
     }
     let keys = Paged::fill(dir).ok()?;
-    T::read(&mut Reader::new(keys.checkpointed()?)).ok()
+    T::read(release, &mut Reader::new(keys.checkpointed()?)).ok()
 }
 
 impl<T: Meta + Clone> Staging<T> {
@@ -78,19 +82,30 @@ impl<T: Meta + Clone> Staging<T> {
     /// # Errors
     ///
     /// When pages that are not gone on with cannot be removed.
-    pub(crate) fn resume(dir: PathBuf, fits: impl FnOnce(&T) -> bool) -> Result<Self> {
-        let Some(meta) = left_in(&dir).filter(fits) else {
-            return Self::open(dir);
+    pub(crate) fn resume(
+        dir: PathBuf,
+        release: Release,
+        fits: impl FnOnce(&T) -> bool,
+    ) -> Result<Self> {
+        let Some(meta) = left_in(&dir, release).filter(fits) else {
+            return Self::open(dir, release);
         };
         let opened = Paged::fill(&dir).map_err(Error::Medium).and_then(|keys| {
             let none = (meta, ShardState::default());
-            ShardStateOn::open(keys, none, T::read, |_, _| true).map_err(Error::from)
+            ShardStateOn::open(
+                keys,
+                none,
+                |reader: &mut Reader<'_>| T::read(release, reader),
+                |_, _| true,
+            )
+            .map_err(Error::from)
         });
         let Ok((kept, state, _)) = opened else {
-            return Self::open(dir);
+            return Self::open(dir, release);
         };
         Ok(Self {
             dir,
+            release,
             state: Some((kept, Taking(state))),
             unsaved: 0,
         })
@@ -101,10 +116,11 @@ impl<T: Meta + Clone> Staging<T> {
     /// # Errors
     ///
     /// When `dir` cannot be removed.
-    pub(crate) fn open(dir: PathBuf) -> Result<Self> {
+    pub(crate) fn open(dir: PathBuf, release: Release) -> Result<Self> {
         disk::clear_dir(&dir)?;
         Ok(Self {
             dir,
+            release,
             state: None,
             unsaved: 0,
         })
@@ -127,7 +143,8 @@ impl<T: Meta + Clone> Staging<T> {
         } else {
             let fresh = ShardState::assemble([head]).map_err(damaged)?;
             let keys = Paged::fill(&self.dir).map_err(Error::Medium)?;
-            let opened = ShardStateOn::open(keys, (meta.clone(), fresh), T::read, |_, _| false);
+            let read = |reader: &mut Reader<'_>| T::read(self.release, reader);
+            let opened = ShardStateOn::open(keys, (meta.clone(), fresh), read, |_, _| false);
             opened.map_err(Error::from)?.1
         };
         self.state = Some((meta, Taking(state)));
@@ -242,11 +259,16 @@ const fn damaged(error: DecodeError) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use oleaph_cft::{Index, Members};
+    use oleaph_levels::{Course, Release, Step};
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Version, WriteBatch};
 
-    use super::Staging;
+    use super::{Staging, left_in};
     use crate::replica::cft::machine::Held;
+    use crate::types::NodeId;
 
     /// Chunks well under the bytes the pages take between checkpoints are
     /// not checkpointed until the pages are whole.
@@ -264,7 +286,7 @@ mod tests {
             .collect::<std::io::Result<Vec<_>>>()
             .unwrap();
         assert!(chunks.len() > 2, "several chunks");
-        let mut staging = Staging::open(dir.clone()).unwrap();
+        let mut staging = Staging::open(dir.clone(), Release::OURS).unwrap();
         staging.begin(Held::default(), &chunks[0].0).unwrap();
         for ends in chunks.windows(2) {
             let [(_, after), (chunk, end)] = ends else {
@@ -281,5 +303,37 @@ mod tests {
         let staged = staging.finish().unwrap();
         assert_eq!(staged.dir(), dir);
         assert!(checkpointed(), "once whole");
+    }
+
+    /// A release starts anew rather than go on with an image of a level that
+    /// it does not know.
+    #[test]
+    fn what_is_left_is_of_use_only_to_a_release_that_knows_its_level() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("pages.new");
+        let raised = Course::first(Release::OURS).then(Step::Raise).unwrap();
+        let next = Release::of(raised.level());
+        let members = Members::new([NodeId::new(1)].into(), [].into());
+        let held = Held::founding(raised, Index::new(3), members, BTreeMap::new());
+        let chunks = ShardState::default()
+            .chunks_after(None)
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        let mut staging = Staging::open(dir.clone(), next).unwrap();
+        staging.begin(held.clone(), &chunks[0].0).unwrap();
+        let _staged = staging.finish().unwrap();
+        assert_eq!(left_in(&dir, next), Some(held));
+        assert_eq!(left_in::<Held>(&dir, Release::OURS), None);
+        assert!(
+            Staging::<Held>::resume(dir.clone(), next, |_| true)
+                .unwrap()
+                .has_begun()
+        );
+        assert!(
+            !Staging::<Held>::resume(dir.clone(), Release::OURS, |_| true)
+                .unwrap()
+                .has_begun()
+        );
+        assert_eq!(left_in::<Held>(&dir, next), None, "it is gone");
     }
 }

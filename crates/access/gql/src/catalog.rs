@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_sql::Routine;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
@@ -37,17 +38,20 @@ pub use self::numbers::{Named, Unnamed};
 use self::permit::Allowed;
 use self::permit::visible::Visible;
 use self::permit::writable::{Heard, Writable};
-use self::source::Clause;
+use self::source::{Callee, Clause};
+use self::spelled::seen;
 use self::table::alteration::Alteration;
 use self::table::comment::{Comments, Subject};
-use self::table::condition::{Binds, Condition};
+use self::table::constraint::condition::{Binds, Condition};
+use self::table::constraint::key::Key;
+use self::table::constraint::reference::{Reference, left_by, serving};
 use self::table::domain::{Domain, Domains};
 use self::table::kind::Enumerated;
 use self::table::preset::{Filling, Occasion};
-use self::table::reference::key::Key;
-use self::table::reference::{Reference, left_by, serving};
 use self::table::rows::{Discarded, Owner};
 use self::table::sequence::{Separate, Sequence, Unsequenced};
+use self::table::view::reactions::Made;
+use self::table::view::routine::Function;
 use self::table::view::{Instead, Virtual, Virtuals};
 use self::table::{Column, More, Openness, Rows, Step, Storage, Table, Tables, Teller, Undeclared};
 
@@ -83,6 +87,7 @@ pub struct Catalog {
     comments: Arc<Comments>,
     views: Arc<Virtuals>,
     schemas: Arc<Schemas>,
+    made: Made,
 }
 
 impl Default for Catalog {
@@ -99,6 +104,7 @@ impl Default for Catalog {
             comments: Arc::default(),
             views: Arc::default(),
             schemas: Arc::default(),
+            made: Made::default(),
         }
     }
 }
@@ -730,8 +736,11 @@ impl Catalog {
         let types = types.map(|name| (Subject::Type(name.clone()), name.clone()));
         let indexes = self.each_index();
         let indexes = indexes.map(|(id, index)| (Subject::Index(id), index.name().clone()));
+        let functions = self.functions().map(|(callee, _)| callee);
+        let functions = functions.map(|one| (Subject::Function(one.clone()), one.name().clone()));
         let all = tables.chain(views).chain(sequences).chain(types);
         all.chain(indexes)
+            .chain(functions)
             .filter(|(_, name)| schema.has_within(name))
     }
 
@@ -828,6 +837,7 @@ impl Catalog {
             Subject::View(name) => self.views.get(name).is_some(),
             Subject::Type(name) => self.has_type(name),
             Subject::Schema(name) => name.as_str() == PUBLIC || self.schemas.called(name).is_some(),
+            Subject::Function(callee) => self.views.functions().any(|(there, _)| there == callee),
         }
     }
 
@@ -1029,6 +1039,12 @@ impl Catalog {
 
     /// Nothing, unless a view names the type called `name`.
     fn is_untyped(&self, name: &Name) -> Result<(), Undeclared> {
+        if let Some((callee, _)) = self
+            .functions()
+            .find(|(_, one)| one.types().any(|of| of.is_same(name)))
+        {
+            return Err(Undeclared::Speaking(callee.clone()));
+        }
         let view = self.views.typed_by(name);
         view.map_or(Ok(()), |view| Err(Undeclared::Viewed(view.clone())))
     }
@@ -1050,10 +1066,40 @@ impl Catalog {
         self.views.get(name)
     }
 
-    /// The views that a statement reads which names `sources`, also by way of
-    /// others.
-    pub(crate) fn views_read(&self, sources: impl IntoIterator<Item = Name>) -> Virtuals {
-        self.views.read_by(sources)
+    /// The views that a statement reads which names `sources`, and the functions that one
+    /// calls which calls some called `calls`, also by way of others, or which has values
+    /// of `types`.
+    pub(crate) fn views_read(&self, [sources, types, calls]: [BTreeSet<Name>; 3]) -> Virtuals {
+        let mut calls = calls;
+        loop {
+            let read = self.views.read_by(sources.clone(), calls.clone());
+            let more = self.domains().calls(&read.types().chain(&types).collect());
+            if more.is_subset(&calls) {
+                return read;
+            }
+            calls.extend(more);
+        }
+    }
+
+    /// The functions, with what tells each from the others.
+    pub fn functions(&self) -> impl Iterator<Item = (&Callee, &Function)> {
+        self.views.functions()
+    }
+
+    /// Those that are called `name`, and how a statement calls each.
+    pub(crate) fn routines(&self, name: &Name) -> impl Iterator<Item = (&Callee, Routine)> {
+        let functions = self.views.functions();
+        let called = functions.filter(move |(callee, _)| callee.name() == name);
+        called.filter_map(|(callee, function)| {
+            Some((callee, function.routine(name, self.tables.enumerations())?))
+        })
+    }
+
+    /// Whether any function is called `name`.
+    pub(crate) fn has_functions(&self, name: &Name) -> bool {
+        self.views
+            .functions()
+            .any(|(callee, _)| callee.name() == name)
     }
 
     /// The next catalog, with `view`, called `name`, where `instead` is what
@@ -1083,10 +1129,10 @@ impl Catalog {
         Ok(self.viewed(views, is_read.then_some(())))
     }
 
-    /// Nothing, unless `view` reads what is not there or does not hold.
+    /// Nothing, unless `view` reads what is not in this or does not hold there.
     fn is_readable(&self, view: &Virtual) -> Result<(), Undeclared> {
         for (source, columns) in view.sources() {
-            if self.views.get(source).is_some() {
+            if self.view(source).is_some() {
                 continue;
             }
             let rows = self.rows_called(source);
@@ -1405,7 +1451,8 @@ impl Catalog {
     ///
     /// [`Undeclared::Missing`], [`Undeclared::Needed`] when it says what some
     /// edges go between, [`Undeclared::Referred`] when rows of others name its
-    /// own, [`Undeclared::Viewed`] when a view reads it, and
+    /// own, [`Undeclared::Viewed`] when a view reads it,
+    /// [`Undeclared::Speaking`] when a function gives its rows, and
     /// [`Undeclared::Busy`] when it does not hold yet.
     pub fn leave(&self, rows: Rows) -> Result<Self, Undeclared> {
         if let Rows::Nodes(label) = rows
@@ -1418,7 +1465,11 @@ impl Catalog {
         {
             return Err(Undeclared::Referred(other, reference.name().clone()));
         }
-        self.is_unread(&self.called(rows), None)?;
+        let name = self.called(rows);
+        if let Some((callee, _)) = self.functions().find(|(_, one)| one.table() == Some(&name)) {
+            return Err(Undeclared::Speaking(callee.clone()));
+        }
+        self.is_unread(&name, None)?;
         let tables = self.after(rows, Step::Leave)?;
         Ok(self.tabled(tables, &self.indexes))
     }
@@ -1800,70 +1851,7 @@ impl Catalog {
     /// from those that nobody ever wrote. Whoever may change what is `writable`
     /// knows the names of that too, though not what goes by them.
     pub(crate) fn seen(&self, visible: &Visible, writable: Option<&Writable>) -> Self {
-        let tables = self.tables.seen(visible, writable);
-        let mut told = writable.map(Writable::named).unwrap_or_default();
-        if writable.is_some() {
-            let columns = tables.iter().flat_map(|(_, table)| table.columns());
-            told.extend(columns.map(Column::property));
-        }
-        let nodes = self.node_labels().filter(|(label, _)| {
-            let names = |by: &Writable| by.names_nodes(*label);
-            visible.has_nodes(*label) || writable.is_some_and(names)
-        });
-        let edges = self.edge_labels().filter(|(label, _)| {
-            let names = |by: &Writable| by.names_edges(*label);
-            visible.has_edges(*label) || writable.is_some_and(names)
-        });
-        let properties = self.properties.iter().filter(|(number, _)| {
-            let property = PropertyId::new(*number);
-            visible.shows_somewhere(property) || told.contains(&property)
-        });
-        let nodes = nodes.map(|(_, name)| name.clone()).collect();
-        let edges = edges.map(|(_, name)| name.clone()).collect();
-        let properties = properties.map(|(_, name)| name.clone()).collect();
-        let seen = Self {
-            version: self.version,
-            node_labels: Arc::new(self.node_labels.only(&nodes)),
-            edge_labels: Arc::new(self.edge_labels.only(&edges)),
-            properties: Arc::new(self.properties.only(&properties)),
-            indexes: Arc::new(self.indexes.seen(visible)),
-            layouts: Arc::new(self.layouts.seen(
-                |label| visible.has_edges(label),
-                |label, property| visible.edge_shows(label, property),
-            )),
-            tables: Arc::new(tables),
-            comments: Arc::clone(&self.comments),
-            views: Arc::clone(&self.views),
-            schemas: Arc::clone(&self.schemas),
-        };
-        // One of whose rows something is hidden is nobody's to know of, whoever may
-        // change them.
-        let is_there = |table: &Name, column: Option<&Name>| {
-            let whole = || Some((seen.rows_called(table)?, None));
-            let of = |(rows, property)| (rows, Some(property));
-            let read =
-                column.map_or_else(whole, |column| seen.column_called(table, column).map(of));
-            read.is_some_and(|(rows, property)| rows.are_told(visible, property))
-        };
-        let is_type = |name: &Name| seen.has_type(name);
-        let views = Arc::new(seen.views.only(is_there, is_type));
-        let seen = Self { views, ..seen };
-        let schemas = seen.schemas.only(|schema| {
-            let all = seen.node_labels().map(|(_, name)| name);
-            let mut labels = all.chain(seen.edge_labels().map(|(_, name)| name));
-            labels.any(|name| schema.has_within(name)) || seen.within(schema).next().is_some()
-        });
-        let schemas = Arc::new(schemas);
-        Self { schemas, ..seen }.remarked(|subject| match subject {
-            Subject::Table(rows) => rows.are_told(visible, None),
-            Subject::Column(rows, property) => rows.are_told(visible, Some(*property)),
-            Subject::Rule(..)
-            | Subject::Index(_)
-            | Subject::Sequence(_)
-            | Subject::View(_)
-            | Subject::Type(_)
-            | Subject::Schema(_) => true,
-        })
+        seen(self, visible, writable)
     }
 
     /// This, which is what whoever sees what is `visible` has of `whole`, with the
@@ -1877,12 +1865,13 @@ impl Catalog {
     /// What it says of `names`, of the tables they name, with those that edges
     /// go between, whose keys are what `src` and `dst` read, and of `sequences`,
     /// with the tables that they number. It has all views that a statement reads
-    /// which says `sources`, and the enumerated types that these name, or `types`.
+    /// which says `sources`, the functions that one calls which calls `calls`, and the
+    /// enumerated types that these name, or `types`.
     pub(crate) fn only_tables(
         &self,
         names: &BTreeSet<Name>,
         sequences: &BTreeSet<Sequence>,
-        [sources, types]: [BTreeSet<Name>; 2],
+        [sources, types, calls]: [BTreeSet<Name>; 3],
     ) -> Self {
         let numbered = self.tables.numbered_by(sequences);
         let of_numbered = numbered.iter().map(|rows| self.called(*rows));
@@ -1895,9 +1884,8 @@ impl Catalog {
         let labels = labels.iter().map(|label| self.called(Rows::Nodes(*label)));
         let properties = properties.iter().map(|one| self.property_called(*one));
         let names = names.into_iter().chain(labels).chain(properties);
-        let views = self.views_read(sources);
-        let by_views = views.iter().flat_map(|(_, view)| view.types());
-        let tables = tables.naming(by_views.chain(&types), &self.tables);
+        let views = self.views_read([sources, types.clone(), calls]);
+        let tables = tables.naming(views.types().chain(&types), &self.tables);
         let tables = tables.with_sequences(sequences, &self.tables);
         Self {
             tables: Arc::new(tables),
@@ -1938,6 +1926,7 @@ impl Catalog {
             comments: Arc::default(),
             views: Arc::default(),
             schemas: Arc::clone(&self.schemas),
+            made: self.made.clone(),
         }
     }
 
@@ -1978,17 +1967,24 @@ impl Catalog {
     /// [`DecodeError`] when `bytes` are no catalog.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
+        let version = reader.read()?;
+        let node_labels = Arc::new(Numbers::decode(Kind::NodeLabel, &mut reader)?);
+        let edge_labels = Arc::new(Numbers::decode(Kind::EdgeLabel, &mut reader)?);
+        let properties = Arc::new(Numbers::decode(Kind::Property, &mut reader)?);
+        let indexes = Arc::new(Indexes::decode(&mut reader)?);
+        let tables = Arc::new(Tables::decode(&mut reader)?);
         let catalog = Self {
-            version: reader.read()?,
-            node_labels: Arc::new(Numbers::decode(Kind::NodeLabel, &mut reader)?),
-            edge_labels: Arc::new(Numbers::decode(Kind::EdgeLabel, &mut reader)?),
-            properties: Arc::new(Numbers::decode(Kind::Property, &mut reader)?),
-            indexes: Arc::new(Indexes::decode(&mut reader)?),
-            tables: Arc::new(Tables::decode(&mut reader)?),
+            version,
+            node_labels,
+            edge_labels,
+            properties,
+            indexes,
             layouts: Arc::new(Layouts::decode(&mut reader)?),
             comments: Arc::new(Comments::decode(&mut reader)?),
-            views: Arc::new(Virtuals::decode(&mut reader)?),
+            views: Arc::new(Virtuals::decode(&mut reader, tables.enumerations())?),
             schemas: Arc::new(Schemas::decode(&mut reader)?),
+            made: Made::default(),
+            tables,
         };
         reader.finish()?;
         Ok(catalog)

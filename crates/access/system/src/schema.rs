@@ -15,6 +15,9 @@ pub(crate) mod sequence;
 pub(crate) mod typed;
 pub(crate) mod view;
 
+pub(crate) use self::made::routine::{Routine, listed_language};
+pub(crate) use self::made::trigger::Trigger;
+
 use std::sync::LazyLock;
 
 use leaph_sql::catalog::{Namespace, SystemTable, tables};
@@ -183,6 +186,8 @@ pub(crate) struct Schema {
     enumerated: Vec<Enumerated>,
     domains: Vec<Domain>,
     declared: Vec<Relation>,
+    routines: Vec<Routine>,
+    triggers: Vec<Trigger>,
     constraints: Vec<Constraint>,
     comments: Vec<Comment>,
     searched: Searched,
@@ -206,11 +211,17 @@ impl Schema {
         let (declared, mut constraints) = made::made(ground);
         let (domains, confining) = made::confined(ground);
         constraints.extend(confining);
+        let routines = catalog.functions();
+        let routines = routines.filter_map(|function| Routine::new(function, ground));
+        let routines = routines.collect();
+        let triggers = made::trigger::triggers(ground);
         let mut made = Self {
             homes,
             enumerated,
             domains,
             declared,
+            routines,
+            triggers,
             constraints,
             comments: Vec::new(),
             searched,
@@ -263,6 +274,11 @@ impl Schema {
                 });
                 Some((Shelf::Types, (found?, 0)))
             }
+            Subject::Function(callee) => {
+                let mut routines = self.routines.iter();
+                let found = routines.find(|one| one.is_told_by(callee))?;
+                Some((Shelf::Routines, (found.id(), 0)))
+            }
             Subject::Schema(name) => {
                 let home = self.home(name.as_str())?;
                 Some((Shelf::Homes, (home.oid(), 0)))
@@ -308,6 +324,16 @@ impl Schema {
     /// What is declared.
     pub(crate) fn declared(&self) -> &[Relation] {
         &self.declared
+    }
+
+    /// The functions that are declared.
+    pub(crate) fn routines(&self) -> &[Routine] {
+        &self.routines
+    }
+
+    /// What is done before rows of the tables are written.
+    pub(crate) fn triggers(&self) -> &[Trigger] {
+        &self.triggers
     }
 
     /// That, and the tables of the system.

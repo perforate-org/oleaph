@@ -79,6 +79,7 @@ use self::outgoing::{mail_labels, read_mail};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
+use crate::LEVEL;
 use crate::checkpoint::Milestone;
 use crate::committee::{Vouchers, Weight};
 use crate::order::Conveyance;
@@ -192,7 +193,7 @@ pub(crate) fn call_content(call: Call) -> Vec<u8> {
 ///
 /// When `content` is no call.
 pub(crate) fn read_sent(content: &[u8]) -> Result<Call, DecodeError> {
-    if let Command::Call(call) = Command::decode(content)? {
+    if let Command::Call(call) = Command::decode(LEVEL, content)? {
         Ok(call)
     } else {
         Err(DecodeError::Invalid)

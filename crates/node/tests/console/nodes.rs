@@ -228,3 +228,61 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
     assert_eq!(console.read(1), "s2 [d, ..) at e1 in sp0 on n1", "{shards}");
     assert!(console.quit().is_empty(), "nothing more");
 }
+
+/// Waits until `console` tells of the level, and then of each node as `nodes`.
+fn until_told(console: &mut Console, nodes: [&str; 3]) {
+    let level = ["level 1", "level 2 waits until these know it: n1, n2, n3"];
+    let all = [level.as_slice(), &nodes].concat().join("\n");
+    let mut told = String::new();
+    let settles = console.rounds_within("beat", 2 * LONG, |asked| {
+        told = asked.ask("level", 5);
+        told == all
+    });
+    assert!(settles, "not {all}: {told}");
+}
+
+//= docs/cluster.md#stop-one-node-after-the-other
+//# Of each shard that the node holds, enough other replicas keep up to go on
+//# without it.
+//= docs/cluster.md#stop-one-node-after-the-other
+//# The shards that it names would wait for it, as one of their other replicas is
+//# down or behind.
+#[test]
+fn the_console_tells_which_node_may_stop_and_on_which_level_the_cluster_is() {
+    let nodes = Nodes::new(3);
+    let mut first = nodes.start(1, &["--found"]);
+    let second = nodes.start(2, &[]);
+    let third = nodes.start(3, &[]);
+    drop(ask_for(&mut first, "put apple red", 1, "ok"));
+    until_told(
+        &mut first,
+        [
+            "n1 knows level 1, may stop now",
+            "n2 knows level 1, may stop now",
+            "n3 knows level 1, may stop now",
+        ],
+    );
+    drop(third);
+    until_told(
+        &mut first,
+        [
+            "n1 knows level 1, may not stop: s0, s1 would wait",
+            "n2 knows level 1, may not stop: s0, s1 would wait",
+            "n3 knows level 1, does not answer",
+        ],
+    );
+    assert_eq!(first.ask("level hold", 1), "ok: level 1, held");
+    assert_eq!(first.ask("level hold", 1), "error: it does already");
+    assert_eq!(first.ask("level resume", 1), "ok: level 1");
+    for (turn, refused) in [
+        (
+            "raise",
+            "error: level 2 waits until these know it: n1, n2, n3",
+        ),
+        ("lower", "error: level 1 is settled already"),
+        ("settle", "error: level 1 is settled already"),
+    ] {
+        assert_eq!(first.ask(&format!("level {turn}"), 1), refused);
+    }
+    drop(second);
+}

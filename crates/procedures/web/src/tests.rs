@@ -2,6 +2,7 @@
 //! changed of one it does not.
 
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
+use oleaph_levels::Level;
 use oleaph_storage::{
     Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Digest, Edition, Encoded,
     Face, Forged, Incoming, Person, Prefix, RequestHead, Shown, SignedRequest,
@@ -362,7 +363,7 @@ fn an_app_s_own_origin_names_it_before_the_path_does() {
 fn a_call_carries_its_proof_as_it_encodes() {
     for call in [buying(), posting("node", "/games/site/x").unwrap()] {
         let encoded = Command::Call(call.clone()).encode().unwrap();
-        let read = Encoded::decode(encoded.payload().to_vec()).unwrap();
+        let read = Encoded::decode(Level::FIRST, encoded.payload().to_vec()).unwrap();
         assert_eq!(read.command(), &Command::Call(call));
     }
 }
