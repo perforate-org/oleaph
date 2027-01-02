@@ -13,6 +13,8 @@ use crate::Side;
 use super::part::{Along, Parts};
 use super::{Asked, At, Chosen, Once, Part, Parted, Read, Seen, Sought, Told, Way};
 
+mod held;
+
 /// An edge: the vertices it leads from and to, and in which parts it is taken.
 type Edge = (u8, u8, u8);
 
