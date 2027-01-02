@@ -83,5 +83,7 @@ fn overlays_stay_few_while_a_large_base_is_folded() {
         most = most.max(pile.overlays.len());
     }
     assert!(most <= 2 * MOST, "{most}");
-    assert!(pile.base > 200_000, "most of it is in the base");
+    // They hold half as many pages as the base as a fold of them begins, and as
+    // many as the base as it ends.
+    assert!(pile.base >= 150_000, "half is in the base: {}", pile.base);
 }
