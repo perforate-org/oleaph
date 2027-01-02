@@ -114,9 +114,7 @@ fn with_phrases(
     };
     let mut having = Vec::new();
     let mut seen = 0;
-    let rounds = std::iter::successors(Some(most.max(LOOKED_AT)), |wanted| {
-        Some(wanted.saturating_mul(4))
-    });
+    let rounds = std::iter::successors(Some(most.max(LOOKED_AT)), |wanted| wanted.checked_mul(4));
     for wanted in rounds {
         let told = best(wanted)?;
         let count = told.len();
@@ -128,9 +126,10 @@ fn with_phrases(
         having.extend(those.take(left).collect::<Result<Vec<_>, _>>()?);
         // Not as many as there might be are all there are.
         if having.len() == most || count < wanted {
-            break;
+            return Ok(having);
         }
         seen = count;
     }
-    Ok(having)
+    // No index has as many texts as the last round asks for.
+    Ok(Vec::new())
 }
