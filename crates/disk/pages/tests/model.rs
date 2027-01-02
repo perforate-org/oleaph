@@ -735,13 +735,22 @@ fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
     assert!(spoilt());
 }
 
-/// Which file `pages` say that page 2 is damaged in, once the first byte of
+/// A file in `dir` whose name ends with `extension`.
+fn one_of(dir: &Path, extension: &str) -> Option<PathBuf> {
+    let mut files = dir.read_dir().unwrap();
+    files.find_map(|file| {
+        let path = file.unwrap().path();
+        (path.extension() == Some(extension.as_ref())).then_some(path)
+    })
+}
+
+/// Which file `pages` say that `page` is damaged in, once the first byte of
 /// `file` is.
-fn damaged_in(pages: &Pages, file: &Path) -> Option<PathBuf> {
+fn damaged_in(pages: &Pages, page: u64, file: &Path) -> Option<PathBuf> {
     let mut bytes = std::fs::read(file).unwrap();
     *bytes.first_mut().unwrap() ^= 1;
     std::fs::write(file, bytes).unwrap();
-    match pages.read(PageId::new(2)) {
+    match pages.read(PageId::new(page)) {
         Err(PagesError::Damaged { path, .. }) => Some(path),
         _ => None,
     }
@@ -754,19 +763,15 @@ fn a_file_is_known_by_its_place_from_when_it_is_written() {
     pages.write(PageId::new(2)).unwrap()[5] = 9;
     checkpoint(&mut pages);
     let overlay = dir.path().join("1.overlay");
-    assert_eq!(damaged_in(&pages, &overlay), Some(overlay));
+    assert_eq!(damaged_in(&pages, 2, &overlay), Some(overlay));
 }
 
 #[test]
 fn a_merged_file_is_known_by_its_place_from_when_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let pages = merged_alone(dir.path());
-    let mut files = dir.path().read_dir().unwrap();
-    let base = files.find_map(|file| {
-        let path = file.unwrap().path();
-        (path.extension() == Some("base".as_ref())).then_some(path)
-    });
-    assert_eq!(damaged_in(&pages, base.as_ref().unwrap()), base);
+    let base = one_of(dir.path(), "base");
+    assert_eq!(damaged_in(&pages, 2, base.as_ref().unwrap()), base);
 }
 
 #[test]
@@ -809,5 +814,6 @@ fn merges_under_way_are_of_files_of_their_own() {
         let listing = pages.installing(install).unwrap();
         pages.adopt(listing).unwrap();
     }
-    assert_eq!(pages.read(PageId::new(3)).unwrap()[0], 4);
+    let overlay = one_of(dir.path(), "overlay");
+    assert_eq!(damaged_in(&pages, 3, overlay.as_ref().unwrap()), overlay);
 }
