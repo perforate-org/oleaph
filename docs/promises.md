@@ -516,8 +516,8 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| a text that your key signed, for one database and for a time | Test: [`a_pass_is_changed_by_nobody_on_the_way`](../crates/access/doors/postgres/src/pass/tests.rs); Test: [`a_pass_lets_its_signer_into_its_database_for_its_time`](../crates/access/doors/postgres/src/pass/tests.rs) |
-| Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/postgres/src/pass/tests.rs) |
+| a text that your key signed, for one database and for a time | Test: [`a_pass_is_changed_by_nobody_on_the_way`](../crates/access/doors/passes/src/pass/tests.rs); Test: [`a_pass_lets_its_signer_into_its_database_for_its_time`](../crates/access/doors/passes/src/pass/tests.rs) |
+| Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/passes/src/pass/tests.rs) |
 | What was not granted fails with `42501`. | Test: [`a_reader_changes_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
 | Hidden tables and columns are missing from `pg_catalog` too. | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Passes are taken over TLS or from the same machine only. | Test: [`a_pass_is_taken_over_what_is_encrypted`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_looks_after_a_database_learns_of_those_who_were_not_let_in`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
@@ -685,6 +685,19 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | `--redis-db <n>=<name>` adds other spaces, for `SELECT <n>` | Test: [`a_redis_client_selects_a_space_by_its_number`](../crates/node/tests/console/doors/redis.rs) |
+| A server that other machines reach does not start until you say who may connect. | Test: [`whom_it_lets_in_is_said_where_others_reach_it`](../crates/node/src/args/doors/redis/tests.rs) |
+| Each line opens one space | Test: [`a_password_opens_the_databases_of_its_lines_alone`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| `read` lets it read, and change nothing. | Test: [`a_reader_reads_everything_and_changes_nothing`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| The file holds no password | Test: [`each_opens_the_spaces_of_its_lines_and_no_other`](../crates/access/doors/passes/src/passwords.rs) |
+| Take a line out, and the connections that gave its password close at their next command. | Test: [`who_is_taken_off_the_list_is_left`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| A file with a mistake in it changes nothing | Test: [`a_node_lets_in_who_gives_a_password_of_its_file`](../crates/node/tests/console/doors/redis.rs) |
+| A client that has not shown one is told `NOAUTH` to everything. | Test: [`a_client_does_nothing_until_it_shows_who_it_is`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| It has a minute to show one | Test: [`who_shows_nothing_is_let_go_after_a_while`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| and may send no more than 32 KiB at once until then | Test: [`who_shows_nothing_may_send_little`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| After three in a row that are not good, its connection closes. | Test: [`who_shows_what_is_not_good_three_times_is_left`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| A pass opens the one space that it was signed for | Test: [`a_pass_lets_a_writer_into_its_space_while_it_is_good`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| The same port takes both | Test: [`one_port_speaks_tls_and_not_with_who_is_on_the_machine`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| from another machine, one that is not encrypted is refused | Test: [`who_can_be_overheard_is_told_so_before_it_shows_anything`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
 | no other write comes between | Test: [`concurrent_increments_apply_once_each`](../crates/checks/sim/tests/sim/direct.rs) |
 | An `MSET` over several shards commits all of its keys or none. | Model: [`atomic`](../specs/txn/txn.qnt); Test: [`an_mset_over_two_shards_sets_all_or_none`](../crates/checks/sim/tests/sim/direct.rs) |
 | A `DEL` over several shards removes each key on its own. | Test: [`del_removes_keys_on_several_shards_one_by_one`](../crates/access/doors/resp/src/connection/tests.rs) |

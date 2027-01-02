@@ -4291,7 +4291,6 @@ dependencies = [
  "leaph-gql-eval",
  "leaph-sql",
  "oleaph-client",
- "oleaph-codec",
  "oleaph-crypto",
  "oleaph-data",
  "oleaph-doors",
@@ -4314,7 +4313,6 @@ dependencies = [
  "proptest",
  "rcgen",
  "tempfile",
- "thiserror",
  "tokio",
  "tokio-rustls",
 ]

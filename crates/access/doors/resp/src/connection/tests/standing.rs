@@ -472,7 +472,7 @@ fn pass(seed: u8, space: &str, now: u64) -> String {
     pass.and_then(|pass| pass.text()).unwrap()
 }
 
-//= docs/redis.md#say-who-may-connect
+//= docs/redis.md#passes
 //# A pass opens the one space that it was signed for
 #[test]
 fn a_pass_lets_a_writer_into_its_space_while_it_is_good() {
