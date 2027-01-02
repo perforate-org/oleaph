@@ -9,6 +9,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Format, put_bytes};
 
 use crate::naming::Naming;
+use crate::page::Leaf;
 
 const DATES: Format = Format::new(*b"OLFT", 1);
 
@@ -16,10 +17,10 @@ const DATES: Format = Format::new(*b"OLFT", 1);
 pub type Dated = (Vec<u8>, u64);
 
 /// Those of `leaves` that have a date by `naming`, in their order.
-pub(crate) fn encode(leaves: &[(&[u8], &[u8])], naming: Naming) -> io::Result<Vec<u8>> {
+pub(crate) fn encode(leaves: &[Leaf<'_>], naming: Naming) -> io::Result<Vec<u8>> {
     let dated = leaves
         .iter()
-        .filter_map(|(key, content)| Some((*key, naming.date(content)?)));
+        .filter_map(|(key, held)| Some((*key, held.date(naming)?)));
     let mut body = Vec::new();
     let mut count = 0_u32;
     for (key, date) in dated {

@@ -9,8 +9,7 @@ use oleaph_crypto::merkle::{Batch, Digest, Plot};
 use oleaph_hands::{most, split};
 
 use crate::bounds::Bounds;
-use crate::dates::Dated;
-use crate::field::{FieldId, Leaf};
+use crate::field::{Dated, FieldId, Leaf};
 use crate::leaves::{Leaves, which};
 use crate::merge::{Merged, Merging};
 use crate::naming::Naming;
@@ -146,8 +145,8 @@ impl Fields {
         fields.map(|field| field.extent(first, last)).sum()
     }
 
-    /// About how many bytes the plots of the field at `at` take in its file,
-    /// counted in the order of their keys.
+    /// About how many bytes writing the field at `at` anew takes, counted in the
+    /// order of their keys, but for what changes in it.
     #[must_use]
     pub fn size(&self, at: usize) -> u64 {
         self.held.get(at).map_or(0, |strip| strip.size())

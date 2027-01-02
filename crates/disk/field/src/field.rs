@@ -3,12 +3,18 @@
 //! ```text
 //! index len u64
 //! index: "OLFD" framed: start bytes | ended u8 | end bytes if it is 1 |
+//!        sheaves u8 | the field that laid each u32 |
 //!        plots u32, then for each: first key bytes |
 //!        last key bytes | hash [32] | leaves u32 | page len u32 |
-//!        len of the long contents u64 | len of both before they were packed u64
-//! then:  each plot, its page and its long contents, in the same order
+//!        len of the page and its long contents before they were packed u64
+//! then:  the page of each plot, in the same order
 //! last:  the dates of its leaves, as `dates` writes them
 //! ```
+//!
+//! Its long contents are in [sheaves](sheaf), files of their own.
+
+mod dates;
+mod sheaf;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -16,6 +22,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::slice;
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
@@ -23,9 +30,12 @@ use oleaph_wal::{Apart, At as _, disk, loss};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
-use crate::dates::{self, Dated};
 use crate::naming::Naming;
-use crate::page::{Held, PAGE, Page, encode, find, is_long, plots, seal, unseal};
+use crate::page::{Held, Long, PAGE, Page, encode, find, plots, seal, unseal};
+
+pub use self::dates::Dated;
+pub(crate) use self::sheaf::{Content, SUFFIX, Sheaf};
+use self::sheaf::{Laying, Sheaves, carry};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
 
@@ -74,11 +84,9 @@ pub type Leaf = (Vec<u8>, Vec<u8>);
 /// A plot as the index has it.
 struct Entry<'l> {
     stand: Stand<'l>,
-    /// How many bytes its page takes in the file, and its long contents after
-    /// that.
+    /// How many bytes its page takes in the file.
     page: u32,
-    long: u64,
-    /// How many bytes both took before they were packed.
+    /// How many bytes that and its long contents took before they were packed.
     plain: u64,
 }
 
@@ -90,7 +98,6 @@ impl<'l> Entry<'l> {
         let leaves = u32::try_from(self.stand.leaves()).map_err(io::Error::other)?;
         out.extend_from_slice(&leaves.to_le_bytes());
         out.extend_from_slice(&self.page.to_le_bytes());
-        out.extend_from_slice(&self.long.to_le_bytes());
         out.extend_from_slice(&self.plain.to_le_bytes());
         Ok(())
     }
@@ -102,7 +109,6 @@ impl<'l> Entry<'l> {
         Ok(Self {
             stand: Stand::known(ends, leaves, hash),
             page: reader.read()?,
-            long: reader.read()?,
             plain: reader.read()?,
         })
     }
@@ -122,6 +128,8 @@ struct Spot {
 /// What a field knows of its file.
 #[derive(Debug)]
 struct Index {
+    /// The fields that laid the sheaves its long contents are in.
+    sheaves: Vec<FieldId>,
     spots: Box<[Spot]>,
     /// The first key of each page, one after another.
     firsts: Box<[u8]>,
@@ -135,6 +143,8 @@ impl Index {
     fn read(framed: &[u8], id: FieldId) -> Result<(Self, Bounds, Vec<Plot>), DecodeError> {
         let mut reader = FIELD.read(framed)?;
         let bounds = Bounds::read(&mut reader)?;
+        let sheaves = (0..reader.read::<u8>()?).map(|_| reader.read().map(FieldId::new));
+        let sheaves = sheaves.collect::<Result<_, _>>()?;
         let (mut spots, mut firsts, mut plots) = (Vec::new(), Vec::new(), Vec::new());
         let mut at = LEAD.saturating_add(size(framed.len()));
         let mut plain = 0_u64;
@@ -150,12 +160,11 @@ impl Index {
                 plain,
             });
             let end = at.checked_add(u64::from(entry.page));
-            at = end
-                .and_then(|end| end.checked_add(entry.long))
-                .ok_or(DecodeError::Invalid)?;
+            at = end.ok_or(DecodeError::Invalid)?;
         }
         reader.finish()?;
         let index = Self {
+            sheaves,
             spots: spots.into_boxed_slice(),
             firsts: firsts.into_boxed_slice(),
             end: at,
@@ -199,6 +208,7 @@ impl Index {
 #[derive(Debug)]
 pub struct Field {
     file: Apart,
+    sheaves: Sheaves,
     path: PathBuf,
     id: FieldId,
     index: Index,
@@ -210,8 +220,9 @@ impl Field {
     /// with what it holds, in the order of their keys, to a new file at
     /// `path` as field `id`, and gives it with its plots, in the same
     /// order. Every plot is a subtree of the tree, whatever that holds
-    /// outside of the bounds. The file is on the disk by then; the
-    /// name of it in its directory is for the caller to sync. The tree has
+    /// outside of the bounds. Long contents go into another file beside it. Both
+    /// are on the disk by then; their
+    /// names in the directory are for the caller to sync. The tree has
     /// for each content the digest `naming` gives it.
     ///
     /// # Errors
@@ -227,55 +238,86 @@ impl Field {
         leaves: &[(K, C)],
         naming: Naming,
     ) -> Result<(Self, Vec<Plot>), FieldError> {
-        let leaves: Vec<(&[u8], &[u8])> = leaves
-            .iter()
-            .map(|(key, content)| (key.as_ref(), content.as_ref()))
-            .collect();
-        let ends = leaves.first().zip(leaves.last());
+        let each = leaves.iter();
+        let each = each.map(|(key, content)| {
+            let content = Content::Here(content.as_ref().into());
+            (key.as_ref(), content)
+        });
+        let leaves: Vec<_> = each.collect();
+        Self::lay((path, id), bounds, &leaves, naming)
+    }
+
+    /// Writes `leaves` as [`Field::write`] does, some of whose contents may lie
+    /// in sheaves of the same directory: most of those stay where they are.
+    pub(crate) fn lay<K: AsRef<[u8]>>(
+        (path, id): (&Path, FieldId),
+        bounds: &Bounds,
+        leaves: &[(K, Content<'_>)],
+        naming: Naming,
+    ) -> Result<(Self, Vec<Plot>), FieldError> {
+        let keys = || leaves.iter().map(|(key, _)| key.as_ref());
         // A key that is there twice makes no subtree.
-        let sorted = leaves.is_sorted_by_key(|(key, _)| *key);
-        if !sorted
-            || ends.is_some_and(|((first, _), (last, _))| {
-                *first < bounds.start() || bounds.end().is_some_and(|end| *last >= end)
-            })
+        let is_in = |key: &[u8]| key >= bounds.start() && bounds.end().is_none_or(|end| key < end);
+        if !keys().is_sorted()
+            || !keys()
+                .next()
+                .into_iter()
+                .chain(keys().next_back())
+                .all(is_in)
         {
             return Err(FieldError::Order);
         }
+        let mut laying = Laying::new(leaves.iter().map(|(_, content)| content), naming);
+        let leaves = leaves
+            .iter()
+            .map(|(key, content)| Ok((key.as_ref(), laying.held(content)?)))
+            .collect::<Result<Vec<_>, FieldError>>()?;
         let plots = plots(&leaves, bounds);
         let mut pages = Vec::with_capacity(plots.len());
-        let mut index = Vec::new();
-        bounds.write(&mut index)?;
-        let count = u32::try_from(plots.len()).map_err(io::Error::other)?;
-        index.extend_from_slice(&count.to_le_bytes());
+        let mut entries = Vec::with_capacity(plots.len());
         for plot in &plots {
-            let (page, long, stand) = encode(plot, naming)?;
-            let aside = plot.iter().map(|(_, content)| content.len());
-            let aside: usize = aside.filter(|len| is_long(*len)).sum();
+            let (page, stand) = encode(plot, naming)?;
+            let aside = plot.iter().filter_map(|(_, held)| held.long());
+            let aside: usize = aside.map(|long| long.len()).sum();
             let plain = size(page.len().saturating_add(aside));
             let page = seal(&page);
-            let entry = Entry {
+            entries.push(Entry {
                 stand,
                 page: u32::try_from(page.len()).map_err(io::Error::other)?,
-                long: long.iter().map(|content| size(content.len())).sum(),
                 plain,
-            };
-            entry.write(&mut index)?;
-            pages.push((page, long));
+            });
+            pages.push(page);
         }
-        let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
         let dates = dates::encode(&leaves, naming)?;
+        let dir = path.parent().unwrap_or(path);
+        let sheaves = laying.write(dir, id)?;
+        let mut index = Vec::new();
+        bounds.write(&mut index)?;
+        index.push(u8::try_from(sheaves.ids().count()).map_err(io::Error::other)?);
+        index.extend(sheaves.ids().flat_map(|id| id.get().to_le_bytes()));
+        let count = u32::try_from(plots.len()).map_err(io::Error::other)?;
+        index.extend_from_slice(&count.to_le_bytes());
+        entries
+            .iter()
+            .try_for_each(|entry| entry.write(&mut index))?;
+        let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
         let file = disk::create(path, |file| {
             let mut out = BufWriter::new(file);
             out.write_all(&size(index.len()).to_le_bytes())?;
             out.write_all(&index)?;
-            for (page, long) in &pages {
-                out.write_all(page)?;
-                long.iter().try_for_each(|content| out.write_all(content))?;
-            }
+            pages.iter().try_for_each(|page| out.write_all(page))?;
             out.write_all(&dates)?;
             out.flush()
         })?;
-        let (field, _, named) = Self::with(Apart::new(file), (path, id), &index, naming)?;
+        let (index, _, named) = read(&index, (path, id))?;
+        let field = Self {
+            file: Apart::new(file),
+            sheaves,
+            path: path.to_path_buf(),
+            id,
+            index,
+            naming,
+        };
         Ok((field, named))
     }
 
@@ -292,8 +334,30 @@ impl Field {
         naming: Naming,
     ) -> Result<(Self, Bounds, Vec<Plot>), FieldError> {
         let file = Apart::open(path)?;
-        let index = framed(file.get()?, path)?;
-        Self::with(file, (path, id), &index, naming)
+        let (index, bounds, plots) = read(&framed(file.get()?, path)?, (path, id))?;
+        let sheaves = Sheaves::open(path.parent().unwrap_or(path), &index.sheaves)?;
+        let field = Self {
+            file,
+            sheaves,
+            path: path.to_path_buf(),
+            id,
+            index,
+            naming,
+        };
+        Ok((field, bounds, plots))
+    }
+
+    /// The fields that laid the sheaves that field `id`, the file at `path`,
+    /// has contents in.
+    pub(crate) fn sheaves_of(path: &Path, id: FieldId) -> Result<Vec<FieldId>, FieldError> {
+        let file = Apart::open(path)?;
+        let (index, ..) = read(&framed(file.get()?, path)?, (path, id))?;
+        Ok(index.sheaves)
+    }
+
+    /// The fields that laid the sheaves it has contents in.
+    pub(crate) fn sheaves(&self) -> impl Iterator<Item = FieldId> {
+        self.sheaves.ids()
     }
 
     /// Its plots, in the order of their keys: it reads them again.
@@ -302,11 +366,8 @@ impl Field {
     ///
     /// As [`Field::open`].
     pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
-        let read = Index::read(&framed(self.file.get()?, &self.path)?, self.id);
-        let (_, _, plots) = read.map_err(|error| FieldError::Damaged {
-            path: self.path.clone(),
-            error,
-        })?;
+        let framed = framed(self.file.get()?, &self.path)?;
+        let (_, _, plots) = read(&framed, (&self.path, self.id))?;
         Ok(plots)
     }
 
@@ -331,43 +392,12 @@ impl Field {
         dates::decode(&framed).map_err(|error| self.damaged(error))
     }
 
-    /// Has the same file at `path`, under its number: linked from `from`, or
-    /// copied if its name there is gone.
+    /// Has the same file at `path`, under its number, and its sheaves beside it:
+    /// linked from `from`, or copied if its name there is gone.
     pub(crate) fn link(&self, from: &Path, path: &Path) -> Result<Self, FieldError> {
-        match disk::link(from, path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let len = usize::try_from(self.file.get()?.metadata()?.len());
-                let mut whole = vec![0; len.map_err(io::Error::other)?];
-                self.file.get()?.read_exact_at(&mut whole, 0)?;
-                let _copy = disk::create(path, |copy| copy.write_all(&whole))?;
-            }
-            linked => linked?,
-        }
+        self.sheaves.link(path.parent().unwrap_or(path))?;
+        carry(&self.file, from, path)?;
         Ok(Self::open(path, self.id, self.naming)?.0)
-    }
-
-    /// The field in `file`, whose index is `framed`.
-    fn with(
-        file: Apart,
-        (path, id): (&Path, FieldId),
-        framed: &[u8],
-        naming: Naming,
-    ) -> Result<(Self, Bounds, Vec<Plot>), FieldError> {
-        let path = path.to_path_buf();
-        match Index::read(framed, id) {
-            Ok((index, bounds, plots)) => Ok((
-                Self {
-                    file,
-                    path,
-                    id,
-                    index,
-                    naming,
-                },
-                bounds,
-                plots,
-            )),
-            Err(error) => Err(FieldError::Damaged { path, error }),
-        }
     }
 
     /// How many plots it has.
@@ -380,27 +410,41 @@ impl Field {
     pub(crate) fn leaves(&self, plot: usize) -> Result<Vec<Leaf>, FieldError> {
         let plot = u32::try_from(plot).map_err(io::Error::other)?;
         let page = self.read(self.id.place(plot))?;
-        // The long contents of a page lie after it, one after another: they
-        // are read at once.
-        let aside = || page.leaves().filter_map(|(_, held)| held.long());
-        let from = aside().map(|long| long.at()).min().unwrap_or_default();
-        let mut contents = vec![0; aside().map(|long| long.size()).sum()];
-        self.file.get()?.read_exact_at(&mut contents, from)?;
-        let content = |held: Held<'_>| {
-            let long = match held {
-                Held::Short(content) => return Ok(content.to_vec()),
-                Held::Long(long) => long,
+        let aside: Vec<Long> = page.leaves().filter_map(|(_, held)| held.long()).collect();
+        let mut aside = self.apart(&aside)?.into_iter();
+        let leaves = page.leaves().map(|(key, held)| {
+            let content = match held {
+                Held::Short(content) => Some(content.to_vec()),
+                Held::Long(_) => aside.next(),
             };
-            let start = long.at().checked_sub(from);
-            let start = start.and_then(|start| usize::try_from(start).ok());
-            let rest = start.and_then(|start| contents.get(start..));
-            let content = rest.and_then(|rest| rest.get(..long.size()));
-            let content = content.and_then(|content| long.open(content, self.naming));
-            content.ok_or_else(|| self.damaged(DecodeError::Checksum))
-        };
-        page.leaves()
-            .map(|(key, held)| Ok((key.to_vec(), content(held)?)))
-            .collect()
+            Some((key.to_vec(), content?))
+        });
+        let leaves = leaves.collect::<Option<_>>();
+        leaves.ok_or_else(|| self.damaged(DecodeError::Invalid))
+    }
+
+    /// The leaves of its plot `plot`, counted from 0, each a key with what it
+    /// holds, for another field: it reads no long content.
+    pub(crate) fn contents(
+        &self,
+        plot: usize,
+    ) -> Result<Vec<(Vec<u8>, Content<'static>)>, FieldError> {
+        let plot = u32::try_from(plot).map_err(io::Error::other)?;
+        let page = self.read(self.id.place(plot))?;
+        let leaves = page.leaves().map(|(key, held)| {
+            let content = match held {
+                Held::Short(content) => Content::Here(content.to_vec().into()),
+                Held::Long(long) => Content::Laid(self.sheaves.laid(long)?),
+            };
+            Ok((key.to_vec(), content))
+        });
+        leaves.collect()
+    }
+
+    /// The contents `all` of its pages, in their order.
+    fn apart(&self, all: &[Long]) -> Result<Vec<Vec<u8>>, FieldError> {
+        let read = self.sheaves.read(all, self.naming);
+        read.map_err(|error| self.told(error))
     }
 
     /// The leaves of its plot `plot`, counted from 0, each a key with the
@@ -423,6 +467,12 @@ impl Field {
         let page = upto(*plots.end()).saturating_sub(last).min(size(PAGE));
         last.saturating_add(page)
             .saturating_sub(before(plots.start()))
+    }
+
+    /// How many bytes its pages take in the file: about what writing it anew
+    /// takes, whatever changes.
+    pub(crate) const fn size(&self) -> u64 {
+        self.index.end
     }
 
     /// The first key of its plot `plot`, counted from 0.
@@ -449,8 +499,8 @@ impl Field {
     /// What its plot `plot`, counted from 0, holds under `key`.
     pub(crate) fn within(&self, plot: usize, key: &[u8]) -> Result<Option<Vec<u8>>, FieldError> {
         let plot = u32::try_from(plot).map_err(io::Error::other)?;
-        let (page, after) = self.page(self.id.place(plot))?;
-        let held = find(&page, after, key).map_err(|error| self.damaged(error))?;
+        let page = self.page(self.id.place(plot))?;
+        let held = find(&page, key).map_err(|error| self.damaged(error))?;
         held.map(|held| Ok(self.content(held)?.into_owned()))
             .transpose()
     }
@@ -468,8 +518,8 @@ impl Field {
     ///
     /// When the file cannot be read, is damaged there, or has no such plot.
     pub fn read(&self, place: u64) -> Result<Page, FieldError> {
-        let (page, after) = self.page(place)?;
-        Page::decode(page, after, self.naming).map_err(|error| self.damaged(error))
+        let page = self.page(place)?;
+        Page::decode(page, self.naming).map_err(|error| self.damaged(error))
     }
 
     /// What there is to say of `error` in the file.
@@ -494,9 +544,8 @@ impl Field {
         error
     }
 
-    /// The page of the plot at `place`, and where the file
-    /// goes on after it.
-    fn page(&self, place: u64) -> Result<(Vec<u8>, u64), FieldError> {
+    /// The page of the plot at `place`.
+    fn page(&self, place: u64) -> Result<Vec<u8>, FieldError> {
         let missing = || FieldError::Missing {
             path: self.path.clone(),
             place,
@@ -509,9 +558,7 @@ impl Field {
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
         let read = self.file.get()?.read_exact_at(&mut page, spot.at);
         read.map_err(|error| self.unread(error))?;
-        let page = unseal(&page).map_err(|error| self.damaged(error))?;
-        let after = spot.at.saturating_add(u64::from(spot.len));
-        Ok((page, after))
+        unseal(&page).map_err(|error| self.damaged(error))
     }
 
     /// The content that `held`, of a page of this field, names.
@@ -524,13 +571,22 @@ impl Field {
             Held::Short(content) => return Ok(Cow::Borrowed(content)),
             Held::Long(long) => long,
         };
-        let mut content = vec![0; long.size()];
-        let read = self.file.get()?.read_exact_at(&mut content, long.at());
-        read.map_err(|error| self.unread(error))?;
-        let content = long.open(&content, self.naming);
-        let content = content.ok_or_else(|| self.damaged(DecodeError::Checksum))?;
+        let mut read = self.apart(slice::from_ref(&long))?.into_iter();
+        let content = read.next();
+        let content = content.ok_or_else(|| self.damaged(DecodeError::Invalid))?;
         Ok(Cow::Owned(content))
     }
+}
+
+/// What `framed`, the index of field `id`, the file at `path`, says.
+fn read(
+    framed: &[u8],
+    (path, id): (&Path, FieldId),
+) -> Result<(Index, Bounds, Vec<Plot>), FieldError> {
+    Index::read(framed, id).map_err(|error| FieldError::Damaged {
+        path: path.to_path_buf(),
+        error,
+    })
 }
 
 /// The index of the field in `file`, at `path`, framed.

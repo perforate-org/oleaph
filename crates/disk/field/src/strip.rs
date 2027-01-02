@@ -9,8 +9,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::{Digest, Plot, Reach};
 
 use crate::bounds::Bounds;
-use crate::dates::Dated;
-use crate::field::{Field, FieldId, Leaf};
+use crate::field::{Content, Dated, Field, FieldId, Leaf};
 use crate::{FieldError, Page};
 
 /// What names a strip among the files of a directory: a field, and what is
@@ -194,6 +193,19 @@ impl Strip {
         self.field.leaves(self.shown().start.saturating_add(plot))
     }
 
+    /// The same, for another field: see [`Field::contents`].
+    pub(crate) fn contents(
+        &self,
+        plot: usize,
+    ) -> Result<Vec<(Vec<u8>, Content<'static>)>, FieldError> {
+        self.field.contents(self.shown().start.saturating_add(plot))
+    }
+
+    /// The fields that laid the sheaves it has contents in.
+    pub(crate) fn sheaves(&self) -> impl Iterator<Item = FieldId> {
+        self.field.sheaves()
+    }
+
     /// The leaves of its plot `plot`, counted from 0, each a key with the
     /// digest of what it holds.
     pub(crate) fn digests(&self, plot: usize) -> Result<Vec<(Vec<u8>, Digest)>, FieldError> {
@@ -230,11 +242,9 @@ impl Strip {
         to.map_or(0, |to| self.field.extent(from..=to))
     }
 
-    /// About how many bytes its plots take, as they are before they are packed.
+    /// About how many bytes writing its field anew takes, but for what changes.
     pub(crate) fn size(&self) -> u64 {
-        let shown = self.shown();
-        let last = shown.end.checked_sub(1).filter(|last| shown.start <= *last);
-        last.map_or(0, |last| self.field.extent(shown.start..=last))
+        self.field.size()
     }
 
     /// What it holds under `key`.

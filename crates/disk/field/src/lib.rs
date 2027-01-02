@@ -14,6 +14,10 @@
 //! until a new field takes the place of the old one with all the changes to
 //! it since.
 //!
+//! Long contents lie apart from the pages, in files that fields written later
+//! go on naming: so a field takes changes in without what did not change being
+//! written again.
+//!
 //! [`Fields`] are those of a whole state, side by side. Taking changes in
 //! [merges](Fields::merging) some of them at a time, away from the thread
 //! that applies writes, so that what is kept elsewhere stays small.
@@ -60,7 +64,6 @@
 //! [`Plot`]: oleaph_crypto::merkle::Plot
 
 mod bounds;
-mod dates;
 mod error;
 mod field;
 mod fields;
@@ -74,9 +77,8 @@ mod strip;
 mod tending;
 
 pub use bounds::Bounds;
-pub use dates::Dated;
 pub use error::FieldError;
-pub use field::{Field, FieldId, Leaf};
+pub use field::{Dated, Field, FieldId, Leaf};
 pub use fields::Fields;
 pub use leaves::Leaves;
 pub use merge::{Merged, Merging};

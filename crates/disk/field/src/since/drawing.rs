@@ -273,16 +273,19 @@ mod tests {
     use super::{Change, Drawing, Kept, Moved};
     use crate::FieldError;
     use crate::naming::Naming;
-    use crate::page::{Leaf, Page, encode};
+    use crate::page::{Held, Leaf, Page, encode};
 
     const NAMING: Naming = Naming::WHOLE;
 
     /// A page of 64 keys, in eight groups of eight.
     fn page() -> Page {
         let keys: Vec<[u8; 1]> = (0..128).step_by(2).map(|at| [at]).collect();
-        let leaves: Vec<Leaf<'_>> = keys.iter().map(|key| (&key[..], &key[..])).collect();
-        let (bytes, ..) = encode(&leaves, NAMING).unwrap();
-        Page::decode(bytes, 0, NAMING).unwrap()
+        let leaves: Vec<Leaf<'_>> = keys
+            .iter()
+            .map(|key| (&key[..], Held::Short(key)))
+            .collect();
+        let (bytes, _) = encode(&leaves, NAMING).unwrap();
+        Page::decode(bytes, NAMING).unwrap()
     }
 
     /// How many leaves each part has.

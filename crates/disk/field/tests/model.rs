@@ -12,7 +12,7 @@ use oleaph_field::{
     Bounds, Dated, Field, FieldError, FieldId, Fields, Naming, Written, plant, tend,
 };
 use proptest::prelude::*;
-use {crc32c as _, thiserror as _};
+use {crc32c as _, parking_lot as _, thiserror as _};
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -309,11 +309,11 @@ fn the_tree_names_contents_as_the_field_does() {
         .into();
     let held = |(key, named): (&Vec<u8>, &Vec<u8>)| (key.clone(), [&[0], &named[..]].concat());
     let model: Model = rest.iter().map(held).collect();
-    let write = |name: &str, all: &Model| {
+    let write = |name: &str, id: FieldId, all: &Model| {
         let path = dir.path().join(name);
-        Field::write(&path, FieldId::new(1), &Bounds::ALL, &listed(all), naming)
+        Field::write(&path, id, &Bounds::ALL, &listed(all), naming)
     };
-    let (field, plots) = write("f", &model).unwrap();
+    let (field, plots) = write("f", FieldId::new(1), &model).unwrap();
     assert_eq!(over(&plots).root(), whole(&rest).root());
     for (key, content) in &model {
         assert_eq!(field.get(key).unwrap().as_ref(), Some(content));
@@ -327,12 +327,180 @@ fn the_tree_names_contents_as_the_field_does() {
     // Named another way, what lies apart is not what its page says.
     let (other, _, _) = Field::open(&dir.path().join("f"), FieldId::new(1), Naming::WHOLE).unwrap();
     assert!(other.get(b"b").is_err());
-    let _numbered = write("00000001.field", &model).unwrap();
-    let one = [FieldId::new(1).into()];
+    let _numbered = write("00000002.field", FieldId::new(2), &model).unwrap();
+    let one = [FieldId::new(2).into()];
     let fields = Fields::open(dir.path(), Bounds::ALL, &one, naming).unwrap();
     assert_eq!(fields.get(b"b").unwrap().as_ref(), model.get(&b"b"[..]));
     let beside = fields.beside(&one, Naming::WHOLE).unwrap();
     assert!(beside.get(b"b").is_err());
-    let refused = write("g", &rest).map(drop);
+    let refused = write("g", FieldId::new(3), &rest).map(drop);
     assert!(matches!(refused, Err(FieldError::Unnamed)), "{refused:?}");
+    assert_eq!(files(dir.path(), "3.sheaf").0, 0, "nothing written");
+}
+
+/// The files in `dir` whose names end with `suffix`, and how many bytes they
+/// take.
+fn files(dir: &Path, suffix: &str) -> (usize, u64) {
+    let entries = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
+    let all = entries.filter(|entry| entry.file_name().to_str().unwrap().ends_with(suffix));
+    let sizes: Vec<u64> = all.map(|entry| entry.metadata().unwrap().len()).collect();
+    (sizes.len(), sizes.iter().sum())
+}
+
+/// `len` bytes that do not pack, others for each `seed`.
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let chunks =
+        (0u64..).flat_map(|at| *Digest::of(&[seed, at].map(u64::to_le_bytes).concat()).as_bytes());
+    chunks.take(len).collect()
+}
+
+/// Has `changes` in `fields`, and the files of those before gone.
+fn take(
+    fields: &mut Fields,
+    which: std::ops::Range<usize>,
+    changes: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+) {
+    let before: Vec<FieldId> = fields.ids().collect();
+    let merged = fields.merging(which).write(changes).unwrap();
+    fields.install(&merged).unwrap();
+    let now: Vec<FieldId> = fields.ids().collect();
+    let gone: Vec<FieldId> = before.into_iter().filter(|id| !now.contains(id)).collect();
+    fields.remove(&gone).unwrap();
+}
+
+/// A long content that stays is not written again with its field, and what is
+/// left of those that do not stay is little.
+#[test]
+fn a_long_content_is_written_once_while_it_stays() {
+    const LEN: usize = 2_000;
+    let dir = tempfile::tempdir().unwrap();
+    let naming = Naming::WHOLE.dated(length_of_even);
+    let mut fields = Fields::open(dir.path(), Bounds::ALL, &[], naming).unwrap();
+    let key = |at: u64| at.to_be_bytes().to_vec();
+    let mut model: Model = (0..200).map(|at| (key(at), noise(at, LEN))).collect();
+    let all = model.clone().into_iter();
+    take(
+        &mut fields,
+        0..0,
+        all.map(|(key, held)| (key, Some(held))).collect(),
+    );
+    let (_, full) = files(dir.path(), ".sheaf");
+    let whole = |fields: &Fields, model: &Model| {
+        let all = fields
+            .leaves(Bound::Unbounded)
+            .collect::<Result<Model, _>>();
+        assert!(all.unwrap() == *model, "what was written");
+        assert_eq!(fields.dated().unwrap(), dated(model));
+    };
+    let mut written = 0;
+    for turn in 0..100_u64 {
+        let changed = (0..4).map(|nth| key((turn * 37 + nth * 53) % 200));
+        let mut changes = Model::new();
+        for key in changed {
+            let held = noise(1_000 + turn, LEN);
+            let _old = model.insert(key.clone(), held.clone());
+            let _new = changes.insert(key, held);
+        }
+        let changes = changes.into_iter().map(|(key, held)| (key, Some(held)));
+        take(&mut fields, 0..1, changes.collect());
+        whole(&fields, &model);
+        let (sheaves, bytes) = files(dir.path(), ".sheaf");
+        assert!(sheaves <= 8, "{sheaves} sheaves");
+        assert!(bytes < full * 5 / 2, "{bytes} bytes of {full}");
+        let last = fields.ids().next().unwrap();
+        let laid = dir.path().join(format!("{:08x}.sheaf", last.get()));
+        written += std::fs::metadata(laid).map_or(0, |laid| laid.len());
+    }
+    let new = full * 2;
+    assert!(written < new * 4, "{written} bytes for {new} that changed");
+    let names: Vec<_> = fields.names().collect();
+    let again = Fields::open(dir.path(), Bounds::ALL, &names, naming).unwrap();
+    whole(&again, &model);
+    again.sweep(&[]).unwrap();
+    whole(
+        &Fields::open(dir.path(), Bounds::ALL, &names, naming).unwrap(),
+        &model,
+    );
+    // Without any, no file is left.
+    let none = again.beside(&[], naming).unwrap();
+    none.sweep(&[]).unwrap();
+    assert_eq!(files(dir.path(), ""), (0, 0));
+    whole(&again, &model);
+}
+
+/// Fields that were cut off and moved have all the sheaves that they need in
+/// their own directory, and leave those of the others there.
+#[test]
+fn sheaves_go_along_with_the_fields_that_need_them() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut fields = Fields::open(here.path(), Bounds::ALL, &[], Naming::WHOLE).unwrap();
+    let mut model: Model = (0..100)
+        .map(|at| (vec![at], noise(at.into(), 900)))
+        .collect();
+    let all = model.clone().into_iter();
+    take(
+        &mut fields,
+        0..0,
+        all.map(|(key, held)| (key, Some(held))).collect(),
+    );
+    take(&mut fields, 0..1, vec![(vec![200], Some(noise(200, 900)))]);
+    let _new = model.insert(vec![200], noise(200, 900));
+    let (right, freed) = fields.split_off(&[50]).unwrap();
+    for (key, held) in freed {
+        assert_eq!(model.remove(&key), Some(held));
+    }
+    let moved = right.moved(there.path()).unwrap();
+    assert_eq!(files(there.path(), ".sheaf").0, 2);
+    drop((fields, right, here));
+    let names: Vec<_> = moved.names().collect();
+    let again = Fields::open(there.path(), Bounds::ALL, &names, Naming::WHOLE).unwrap();
+    let held = again.leaves(Bound::Unbounded).collect::<Result<Model, _>>();
+    assert!(
+        held.unwrap() == model.split_off(&vec![50]),
+        "those from there on"
+    );
+}
+
+/// Whatever byte of a sheaf is damaged, the field says so.
+#[test]
+fn damage_of_a_sheaf_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f");
+    let leaves = [("a", noise(1, 600)), ("b", vec![7; 600])];
+    let id = FieldId::new(0);
+    let _written = Field::write(&path, id, &Bounds::ALL, &leaves, Naming::WHOLE).unwrap();
+    let sheaf = dir.path().join("00000000.sheaf");
+    let bytes = std::fs::read(&sheaf).unwrap();
+    for at in 0..bytes.len() {
+        let mut damaged = bytes.clone();
+        damaged[at] ^= 1;
+        std::fs::write(&sheaf, &damaged).unwrap();
+        let lost = read_all(&path).unwrap_err();
+        assert!(lost.is_loss(), "byte {at}: {lost}");
+    }
+    std::fs::write(&sheaf, &bytes[1..]).unwrap();
+    assert!(read_all(&path).unwrap_err().is_loss(), "a byte less");
+    std::fs::remove_file(&sheaf).unwrap();
+    assert!(read_all(&path).unwrap_err().is_loss(), "none");
+}
+
+/// A field that does not read, as one that was not written to its end, keeps
+/// every sheaf where it is until it is gone itself.
+#[test]
+fn no_sheaf_goes_while_one_may_need_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fields = Fields::open(dir.path(), Bounds::ALL, &[], Naming::WHOLE).unwrap();
+    take(&mut fields, 0..0, vec![(vec![1], Some(noise(1, 900)))]);
+    let other = dir.path().join("00000009.field");
+    std::fs::write(&other, "half").unwrap();
+    let names: Vec<_> = fields.names().collect();
+    let again = Fields::open(dir.path(), Bounds::ALL, &names, Naming::WHOLE).unwrap();
+    again.remove(&again.ids().collect::<Vec<_>>()).unwrap();
+    assert_eq!(
+        files(dir.path(), ".sheaf").0,
+        1,
+        "it may have contents there"
+    );
+    again.sweep(&[]).unwrap();
+    assert_eq!(files(dir.path(), ""), (0, 0));
 }

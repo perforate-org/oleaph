@@ -3536,6 +3536,7 @@ dependencies = [
  "oleaph-hands",
  "oleaph-packed",
  "oleaph-wal",
+ "parking_lot",
  "proptest",
  "tempfile",
  "thiserror",

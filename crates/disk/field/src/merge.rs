@@ -10,7 +10,7 @@ use oleaph_crypto::merkle::{Plot, between};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
-use crate::field::Leaf;
+use crate::field::{Content, Leaf};
 use crate::leaves::Leaves;
 use crate::nursery::Nursery;
 use crate::strip::{Strip, StripName};
@@ -18,7 +18,8 @@ use crate::strip::{Strip, StripName};
 /// Fields side by side, in the order of their keys.
 type Strips = Arc<[Arc<Strip>]>;
 
-/// How many bytes of keys and contents a field holds at least, unless a
+/// How many bytes of keys and contents a field holds at least, long ones
+/// [counted](Content::weight) as less, unless a
 /// merge writes fewer in all; it holds about twice as many at most. Fields
 /// are written whole, and put in place of old ones one merge at a time: a
 /// small one costs a busy thread little at once.
@@ -136,19 +137,24 @@ impl Merging {
             plots: Vec::new(),
         };
         let mut changes = changes.into_iter().peekable();
-        let kept = Leaves::new(anew, (Order::Ascending, Bound::Unbounded), Strip::leaves);
-        for leaf in kept.chain(across.into_iter().map(Ok)) {
+        let kept = Leaves::new(anew, (Order::Ascending, Bound::Unbounded), Strip::contents);
+        let here = |content: Vec<u8>| Content::Here(content.into());
+        for leaf in kept.chain(
+            across
+                .into_iter()
+                .map(|(key, content)| Ok((key, here(content)))),
+        ) {
             let (key, content) = leaf?;
             while let Some((new, held)) = changes.next_if(|(changed, _)| *changed < key) {
-                writing.put(new, held)?;
+                writing.put(new, held.map(here))?;
             }
             match changes.next_if(|(changed, _)| *changed == key) {
-                Some((_, held)) => writing.put(key, held)?,
+                Some((_, held)) => writing.put(key, held.map(here))?,
                 None => writing.put(key, Some(content))?,
             }
         }
         for (new, held) in changes {
-            writing.put(new, held)?;
+            writing.put(new, held.map(here))?;
         }
         writing.cut(bounds.end().map(<[u8]>::to_vec))?;
         writing.write(NonZeroUsize::MIN)?;
@@ -172,24 +178,27 @@ struct Rest {
     across: Vec<Leaf>,
 }
 
+/// A leaf to write, whose content may lie somewhere already.
+type Laid = (Vec<u8>, Content<'static>);
+
 /// Fields as they are written, one after another.
 struct Writing<'m> {
     nursery: &'m Nursery,
     /// The first key of the next field.
     start: Vec<u8>,
     /// Those not written yet.
-    leaves: Vec<Leaf>,
+    leaves: Vec<Laid>,
     /// How many bytes `leaves` take.
     size: usize,
     /// Fields to write yet, side by side.
-    ready: Vec<(Bounds, Vec<Leaf>)>,
+    ready: Vec<(Bounds, Vec<Laid>)>,
     fields: Vec<Arc<Strip>>,
     plots: Vec<Plot>,
 }
 
 impl Writing<'_> {
     /// Adds a leaf, and writes a field once there are enough for two.
-    fn put(&mut self, key: Vec<u8>, content: Option<Vec<u8>>) -> Result<(), FieldError> {
+    fn put(&mut self, key: Vec<u8>, content: Option<Content<'static>>) -> Result<(), FieldError> {
         let Some(content) = content else {
             return Ok(());
         };
@@ -249,9 +258,9 @@ impl Writing<'_> {
     }
 }
 
-/// How many bytes a leaf takes.
-const fn size((key, content): &Leaf) -> usize {
-    key.len().saturating_add(content.len())
+/// How many bytes a leaf counts for.
+fn size((key, content): &Laid) -> usize {
+    key.len().saturating_add(content.weight())
 }
 
 /// Fields written anew: see [`Fields::install`].

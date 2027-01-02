@@ -17,7 +17,7 @@ use oleaph_field::{
     leaves, plant, replant, tend,
 };
 use proptest::prelude::*;
-use {crc32c as _, thiserror as _};
+use {crc32c as _, parking_lot as _, thiserror as _};
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 

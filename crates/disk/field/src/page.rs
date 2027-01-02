@@ -5,15 +5,15 @@
 //!        then for each leaf, in the order of their keys:
 //!          shared len | rest len | rest of the key
 //!          content len | the content, or when it is long:
-//!                        packed len u32 | its digest [32]
+//!                        sheaf u8 | at u32 | packed len u32 | its digest [32]
+//!                        | dated u8 | its date u64 if that is 1
 //! in the file: the page, packed | crc32c u32 of that
 //! ```
 //!
 //! A key is written less the bytes it shares with the one before it, and a
-//! length as [`put_len`] writes it. The long contents lie after the page, one
-//! after another, each packed as [`oleaph_packed`] says. A group is a subtree
-//! of a few leaves: its hash saves making those of its leaves again when none
-//! of them changed.
+//! length as [`put_len`] writes it. A long content lies in one of the sheaves of
+//! the field, as that counts them. A group is a subtree of a few leaves: its
+//! hash saves making those of its leaves again when none of them changed.
 
 use std::cmp::Ordering;
 use std::io;
@@ -37,8 +37,9 @@ const GROUP: usize = 8;
 /// How long a content is at most to lie within the page.
 const SHORT: usize = 512;
 
-/// How many bytes the packed length of a long content takes.
-const LENGTH: usize = 4;
+/// How many bytes a page has of a long content without a date, but for its
+/// length and its digest.
+const PLACE: usize = 10;
 
 /// How many bytes a digest takes.
 const DIGEST: usize = 32;
@@ -48,9 +49,9 @@ const DIGEST: usize = 32;
 const SHARE: usize = 6;
 
 /// A leaf to write: its key and its content.
-pub(crate) type Leaf<'a> = (&'a [u8], &'a [u8]);
+pub(crate) type Leaf<'a> = (&'a [u8], Held<'a>);
 
-/// Whether a content of `len` bytes lies after the page.
+/// Whether a content of `len` bytes lies apart from its page.
 pub(crate) const fn is_long(len: usize) -> bool {
     len > SHORT
 }
@@ -61,15 +62,18 @@ fn shared(a: &[u8], b: &[u8]) -> usize {
 }
 
 /// How many bytes `leaf` takes in a page after one of the key `before`.
-fn size(before: &[u8], (key, content): Leaf<'_>) -> usize {
+fn size(before: &[u8], (key, held): Leaf<'_>) -> usize {
     let shared = shared(before, key);
     let rest = key.len().saturating_sub(shared);
-    let held = if is_long(content.len()) {
-        LENGTH.saturating_add(DIGEST)
-    } else {
-        content.len()
+    let (len, takes) = match held {
+        Held::Short(content) => (content.len(), content.len()),
+        Held::Long(long) => {
+            let date = long.date.map_or(0, |date| date.to_le_bytes().len());
+            let named = PLACE.saturating_add(DIGEST);
+            (long.len, named.saturating_add(date))
+        }
     };
-    [width(shared), width(rest), rest, width(content.len()), held]
+    [width(shared), width(rest), rest, width(len), takes]
         .into_iter()
         .sum()
 }
@@ -78,7 +82,7 @@ fn size(before: &[u8], (key, content): Leaf<'_>) -> usize {
 /// into plots: no key outside of the bounds belongs in one.
 pub(crate) fn plots<'l>(leaves: &[Leaf<'l>], bounds: &Bounds) -> Vec<Vec<Leaf<'l>>> {
     // Each leaf with how many bytes all up to it take.
-    let mut before: Leaf<'_> = (&[], &[]);
+    let mut before: Leaf<'_> = (&[], Held::Short(&[]));
     let mut all = 0_usize;
     let sized: Vec<(usize, Leaf<'l>)> = leaves
         .iter()
@@ -102,10 +106,6 @@ pub(crate) fn plots<'l>(leaves: &[Leaf<'l>], bounds: &Bounds) -> Vec<Vec<Leaf<'l
         .collect()
 }
 
-/// A plot as it is written: its page, for [`seal`], its contents longer than
-/// [`SHORT`], each packed, to go after the page, and the subtree it is.
-type Written<'l> = (Vec<u8>, Vec<Vec<u8>>, Stand<'l>);
-
 /// `page` as the file has it.
 pub(crate) fn seal(page: &[u8]) -> Vec<u8> {
     let mut sealed = oleaph_packed::pack_close(page);
@@ -123,11 +123,19 @@ pub(crate) fn unseal(sealed: &[u8]) -> Result<Vec<u8>, DecodeError> {
 }
 
 /// Writes `plot`, the leaves of one subtree in the order of their keys, with
-/// the contents as `naming` names them.
-pub(crate) fn encode<'l>(plot: &[Leaf<'l>], naming: Naming) -> Result<Written<'l>, FieldError> {
+/// the contents as `naming` names them, as a page for [`seal`], and gives the
+/// subtree it is.
+pub(crate) fn encode<'l>(
+    plot: &[Leaf<'l>],
+    naming: Naming,
+) -> Result<(Vec<u8>, Stand<'l>), FieldError> {
+    let digest = |held| match held {
+        Held::Short(content) => naming.digest(content),
+        Held::Long(long) => Some(long.digest),
+    };
     let named = plot
         .iter()
-        .map(|&(key, content)| Some(((key, content), naming.digest(content)?)))
+        .map(|&(key, held)| Some(((key, held), digest(held)?)))
         .collect::<Option<Vec<(Leaf<'l>, Digest)>>>()
         .ok_or(FieldError::Unnamed)?;
     let groups = cut(&named, |((key, _), _)| key, |run| run.len() <= GROUP);
@@ -143,54 +151,126 @@ pub(crate) fn encode<'l>(plot: &[Leaf<'l>], naming: Naming) -> Result<Written<'l
         stands.push(stand);
     }
     let mut before: &[u8] = &[];
-    let mut long = Vec::new();
-    for ((key, content), digest) in named {
+    for ((key, held), _) in named {
         let alike = shared(before, key);
         let rest = key.get(alike..).unwrap_or_default();
         put_len(&mut page, alike)?;
         put_len(&mut page, rest.len())?;
         page.extend_from_slice(rest);
-        put_len(&mut page, content.len())?;
-        if is_long(content.len()) {
-            let packed = oleaph_packed::pack_close(content);
-            let len = u32::try_from(packed.len()).map_err(io::Error::other)?;
-            page.extend_from_slice(&len.to_le_bytes());
-            page.extend_from_slice(digest.as_bytes());
-            long.push(packed);
-        } else {
-            page.extend_from_slice(content);
+        match held {
+            Held::Short(content) => {
+                put_len(&mut page, content.len())?;
+                page.extend_from_slice(content);
+            }
+            Held::Long(long) => {
+                put_len(&mut page, long.len)?;
+                long.put(&mut page)?;
+            }
         }
         before = key;
     }
     let stand = Stand::over(stands).ok_or(FieldError::Order)?;
-    Ok((page, long, stand))
+    Ok((page, stand))
 }
 
-/// A content that lies after its page: [`Field::content`] reads it.
+/// A content that lies apart from its page: [`Field::content`] reads it.
 ///
 /// [`Field::content`]: crate::Field::content
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Long {
-    /// Where it starts in the file.
+    /// Which of the sheaves of its field it is in.
+    sheaf: u8,
+    /// Where it starts there.
     at: u64,
     /// How many bytes it takes there, packed.
     packed: usize,
     len: usize,
     digest: Digest,
+    date: Option<u64>,
 }
 
 impl Long {
-    /// Where it starts in the file.
+    /// A content of `len` bytes that lies nowhere yet, with its digest and
+    /// its [date](Naming::dated).
+    pub(crate) const fn new(len: usize, digest: Digest, date: Option<u64>) -> Self {
+        Self {
+            sheaf: 0,
+            at: 0,
+            packed: 0,
+            len,
+            digest,
+            date,
+        }
+    }
+
+    /// The same where another field counts its sheaf as `sheaf`.
+    pub(crate) const fn within(self, sheaf: u8) -> Self {
+        Self { sheaf, ..self }
+    }
+
+    /// The same where it starts at `at` in its sheaf, and takes `packed` bytes
+    /// there.
+    pub(crate) const fn placed(self, at: u64, packed: usize) -> Self {
+        Self { at, packed, ..self }
+    }
+
+    /// Which of the sheaves of its field it is in.
+    pub(crate) const fn sheaf(&self) -> u8 {
+        self.sheaf
+    }
+
+    /// Where it starts there.
     pub(crate) const fn at(&self) -> u64 {
         self.at
     }
 
-    /// How many bytes it takes there.
+    /// How many bytes it takes there, packed.
     pub(crate) const fn size(&self) -> usize {
         self.packed
     }
 
-    /// The content, which the file has as `packed`, or none if it is not the
+    /// How many bytes it is.
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether `next` starts where it ends.
+    pub(crate) fn meets(&self, next: &Self) -> bool {
+        let end = u64::try_from(self.packed).ok();
+        let end = end.and_then(|packed| self.at.checked_add(packed));
+        self.sheaf == next.sheaf && end == Some(next.at)
+    }
+
+    /// Adds what a page has of it after its length to `page`.
+    fn put(&self, page: &mut Vec<u8>) -> io::Result<()> {
+        page.push(self.sheaf);
+        let at = u32::try_from(self.at).map_err(io::Error::other)?;
+        page.extend_from_slice(&at.to_le_bytes());
+        let packed = u32::try_from(self.packed).map_err(io::Error::other)?;
+        page.extend_from_slice(&packed.to_le_bytes());
+        page.extend_from_slice(self.digest.as_bytes());
+        page.push(u8::from(self.date.is_some()));
+        page.extend(self.date.iter().flat_map(|date| date.to_le_bytes()));
+        Ok(())
+    }
+
+    /// Reads what [`Long::put`] wrote of one of `len` bytes.
+    fn read(reader: &mut Reader<'_>, len: usize) -> Result<Self, DecodeError> {
+        let sheaf = reader.read()?;
+        let at: u32 = reader.read()?;
+        let packed: u32 = reader.read()?;
+        let digest = Digest::new(reader.read()?);
+        let date = match reader.read()? {
+            0 => None,
+            1 => Some(reader.read()?),
+            tag => return Err(DecodeError::Tag(tag)),
+        };
+        let packed = usize::try_from(packed).map_err(|_| DecodeError::Invalid)?;
+        let named = Self::new(len, digest, date).within(sheaf);
+        Ok(named.placed(at.into(), packed))
+    }
+
+    /// The content, which its sheaf has as `packed`, or none if it is not the
     /// one that `naming` names so.
     pub(crate) fn open(&self, packed: &[u8], naming: Naming) -> Option<Vec<u8>> {
         let content = oleaph_packed::unpack(packed, self.len).ok()?;
@@ -209,11 +289,19 @@ pub enum Held<'p> {
 }
 
 impl Held<'_> {
-    /// The content, if it lies after its page.
+    /// The content, if it lies apart from its page.
     pub(crate) const fn long(&self) -> Option<Long> {
         match self {
             Self::Short(_) => None,
             Self::Long(long) => Some(*long),
+        }
+    }
+
+    /// The date of the content, as `naming` gives it.
+    pub(crate) fn date(&self, naming: Naming) -> Option<u64> {
+        match self {
+            Self::Short(content) => naming.date(content),
+            Self::Long(long) => long.date,
         }
     }
 
@@ -265,14 +353,11 @@ struct Cells<'b> {
     reader: Reader<'b>,
     /// How many leaves are still to read.
     left: usize,
-    /// Where the next long content starts in the file.
-    long: u64,
 }
 
 impl<'b> Cells<'b> {
-    /// Those of the page `bytes`, whose long contents start at `long` in
-    /// their file, and the groups they are in.
-    fn of(bytes: &'b [u8], long: u64) -> Result<(Self, Vec<Group>), DecodeError> {
+    /// Those of the page `bytes`, and the groups they are in.
+    fn of(bytes: &'b [u8]) -> Result<(Self, Vec<Group>), DecodeError> {
         let mut reader = Reader::new(bytes);
         let mut left = 0_usize;
         let mut groups = Vec::new();
@@ -289,7 +374,6 @@ impl<'b> Cells<'b> {
             page: bytes,
             reader,
             left,
-            long,
         };
         Ok((cells, groups))
     }
@@ -313,18 +397,7 @@ impl<'b> Cells<'b> {
         let rest = self.reader.take(rest)?;
         let len = read_len(&mut self.reader)?;
         let held = if is_long(len) {
-            let size: u32 = self.reader.read()?;
-            let digest = Digest::new(self.reader.read()?);
-            let at = self.long;
-            self.long = at
-                .checked_add(u64::from(size))
-                .ok_or(DecodeError::Invalid)?;
-            Held::Long(Long {
-                at,
-                packed: usize::try_from(size).map_err(|_| DecodeError::Invalid)?,
-                len,
-                digest,
-            })
+            Held::Long(Long::read(&mut self.reader, len)?)
         } else {
             Held::Short(self.reader.take(len)?)
         };
@@ -332,15 +405,10 @@ impl<'b> Cells<'b> {
     }
 }
 
-/// What the page `bytes`, whose long contents start at `after` in their
-/// file, holds under `key`. It puts no other key together, so it is much
-/// less work than a [`Page`].
-pub(crate) fn find<'b>(
-    bytes: &'b [u8],
-    after: u64,
-    key: &[u8],
-) -> Result<Option<Held<'b>>, DecodeError> {
-    let (mut cells, _) = Cells::of(bytes, after)?;
+/// What the page `bytes` holds under `key`. It puts no other key together, so
+/// it is much less work than a [`Page`].
+pub(crate) fn find<'b>(bytes: &'b [u8], key: &[u8]) -> Result<Option<Held<'b>>, DecodeError> {
+    let (mut cells, _) = Cells::of(bytes)?;
     // How many bytes `key` starts alike with the leaf before, which is less.
     let mut same = 0_usize;
     while let Some(Cell { alike, rest, held }) = cells.next()? {
@@ -375,10 +443,9 @@ pub struct Page {
 }
 
 impl Page {
-    /// Reads the page `bytes`, whose long contents start at `after` in
-    /// their file, and whose contents `naming` names.
-    pub(crate) fn decode(bytes: Vec<u8>, after: u64, naming: Naming) -> Result<Self, DecodeError> {
-        let (mut cells, groups) = Cells::of(&bytes, after)?;
+    /// Reads the page `bytes`, whose contents `naming` names.
+    pub(crate) fn decode(bytes: Vec<u8>, naming: Naming) -> Result<Self, DecodeError> {
+        let (mut cells, groups) = Cells::of(&bytes)?;
         // Most keys share some bytes, and take more here than there.
         let mut keys = Vec::with_capacity(bytes.len());
         let mut spots = Vec::with_capacity(cells.left);
@@ -489,11 +556,14 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_crypto::merkle::Stand;
 
-    use super::{DIGEST, GROUP, Held, LENGTH, Leaf, Naming, Page, SHORT, find, seal, size, unseal};
+    use super::{
+        DIGEST, Digest, GROUP, Held, Leaf, Long, Naming, PLACE, Page, SHORT, find, seal, size,
+        unseal,
+    };
 
     /// The page of `leaves`, whose contents are bytes, and its subtree.
     fn encode<'l>(leaves: &[Leaf<'l>]) -> Result<(Vec<u8>, Stand<'l>), crate::FieldError> {
-        super::encode(leaves, Naming::WHOLE).map(|(page, _, stand)| (page, stand))
+        super::encode(leaves, Naming::WHOLE)
     }
 
     /// What `damage` makes of the page of `leaves`.
@@ -505,14 +575,17 @@ mod tests {
 
     #[test]
     fn a_leaf_takes_the_bytes_it_is_counted_for() {
-        let contents = [vec![7; SHORT - 1], vec![7; SHORT], vec![7; SHORT + 1]];
-        let keys = [&b"aab"[..], b"aac", b"ab"];
-        let leaves: Vec<Leaf<'_>> = keys
-            .into_iter()
-            .zip(contents.iter().map(Vec::as_slice))
-            .collect();
+        let contents = [vec![7; SHORT - 1], vec![7; SHORT]];
+        let digest = Digest::of(b"long");
+        let long = |date| Held::Long(Long::new(SHORT + 1, digest, date).within(3).placed(9, 5));
+        let leaves: [Leaf<'_>; 4] = [
+            (b"aab", Held::Short(&contents[0])),
+            (b"aac", Held::Short(&contents[1])),
+            (b"ab", long(None)),
+            (b"ac", long(Some(8))),
+        ];
         let (page, _) = encode(&leaves).unwrap();
-        let before = std::iter::once(&b""[..]).chain(keys);
+        let before = std::iter::once(&b""[..]).chain(leaves.map(|(key, _)| key));
         let counted: usize = before
             .zip(&leaves)
             .map(|(before, leaf)| size(before, *leaf))
@@ -521,17 +594,33 @@ mod tests {
         assert_eq!(page.len(), 2 + groups * (1 + DIGEST) + counted);
         let within = 1 + 5 + SHORT;
         assert_eq!(size(b"aab", leaves[1]), 1 + 1 + within, "in the page");
-        assert_eq!(
-            size(b"aac", leaves[2]),
-            1 + 1 + 1 + 5 + LENGTH + DIGEST,
-            "after it"
-        );
+        let apart = 1 + 1 + 1 + 5 + PLACE + DIGEST;
+        assert_eq!(size(b"aac", leaves[2]), apart, "apart from it");
+        assert_eq!(size(b"ab", leaves[3]), apart + 8, "with a date");
+        for (key, held) in leaves {
+            assert_eq!(find(&page, key), Ok(Some(held)));
+        }
+    }
+
+    #[test]
+    fn a_long_content_meets_the_one_that_starts_where_it_ends() {
+        let long = |sheaf, at| {
+            let long = Long::new(600, Digest::of(b""), None);
+            long.within(sheaf).placed(at, 10)
+        };
+        assert!(long(1, 5).meets(&long(1, 15)));
+        for (sheaf, at) in [(2, 15), (1, 14), (1, 16), (1, 5)] {
+            assert!(!long(1, 5).meets(&long(sheaf, at)), "{sheaf} {at}");
+        }
     }
 
     #[test]
     fn a_sealed_page_opens_to_what_it_was_and_shows_damage() {
         let keys: Vec<[u8; 2]> = (0..=99).map(|at| [1, at]).collect();
-        let leaves: Vec<Leaf<'_>> = keys.iter().map(|key| (&key[..], &[7; 30][..])).collect();
+        let leaves: Vec<Leaf<'_>> = keys
+            .iter()
+            .map(|key| (&key[..], Held::Short(&[7; 30])))
+            .collect();
         let (page, _) = encode(&leaves).unwrap();
         let mut sealed = seal(&page);
         assert!(sealed.len() < page.len() >> 1, "{} bytes", sealed.len());
@@ -544,7 +633,10 @@ mod tests {
     #[test]
     fn a_group_is_of_few_leaves() {
         let keys: Vec<[u8; 1]> = (0..=99).map(|at| [at]).collect();
-        let leaves: Vec<Leaf<'_>> = keys.iter().map(|key| (&key[..], &b""[..])).collect();
+        let leaves: Vec<Leaf<'_>> = keys
+            .iter()
+            .map(|key| (&key[..], Held::Short(b"")))
+            .collect();
         let (page, stand) = encode(&leaves).unwrap();
         let groups = usize::from(page[0]);
         let sizes: Vec<usize> = (0..groups)
@@ -568,32 +660,32 @@ mod tests {
         keys.sort();
         for (step, from) in (1..=5).flat_map(|step| (0..step).map(move |from| (step, from))) {
             let some = keys.iter().skip(from).step_by(step);
-            let leaves: Vec<Leaf<'_>> = some.map(|key| (&key[..], &key[..])).collect();
+            let leaves: Vec<Leaf<'_>> = some.map(|key| (&key[..], Held::Short(key))).collect();
             let (page, _) = encode(&leaves).unwrap();
             for key in &keys {
-                let leaf: Leaf<'_> = (key, key);
+                let leaf: Leaf<'_> = (key, Held::Short(key));
                 let held = leaves.contains(&leaf).then_some(Held::Short(key));
-                assert_eq!(find(&page, 0, key), Ok(held), "{key:?} of {leaves:?}");
+                assert_eq!(find(&page, key), Ok(held), "{key:?} of {leaves:?}");
             }
         }
     }
 
     #[test]
     fn a_page_with_more_after_its_leaves_does_not_read() {
-        let page = altered(&[(b"b", b"")], |page| page.push(0));
-        assert_eq!(find(&page, 0, b"c"), Err(DecodeError::Trailing));
+        let page = altered(&[(b"b", Held::Short(b""))], |page| page.push(0));
+        assert_eq!(find(&page, b"c"), Err(DecodeError::Trailing));
         assert_eq!(
-            Page::decode(page, 0, Naming::WHOLE).err(),
+            Page::decode(page, Naming::WHOLE).err(),
             Some(DecodeError::Trailing)
         );
     }
 
     #[test]
     fn a_page_whose_keys_are_out_of_order_does_not_read() {
-        let leaves: [Leaf<'_>; 2] = [(b"b", b""), (b"c", b"")];
+        let leaves: [Leaf<'_>; 2] = [(b"b", Held::Short(b"")), (b"c", Held::Short(b""))];
         let whole = altered(&leaves, |_| {});
         assert!(
-            Page::decode(whole, 0, Naming::WHOLE).is_ok(),
+            Page::decode(whole, Naming::WHOLE).is_ok(),
             "as it was written"
         );
         for other in *b"ab" {
@@ -602,7 +694,7 @@ mod tests {
                 *last = other;
             });
             assert_eq!(
-                Page::decode(page, 0, Naming::WHOLE).err(),
+                Page::decode(page, Naming::WHOLE).err(),
                 Some(DecodeError::Invalid)
             );
         }

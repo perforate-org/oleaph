@@ -17,6 +17,7 @@ oleaph-crypto.workspace = true
 oleaph-hands.workspace = true
 oleaph-packed = { workspace = true, features = ["close"] }
 oleaph-wal.workspace = true
+parking_lot.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
