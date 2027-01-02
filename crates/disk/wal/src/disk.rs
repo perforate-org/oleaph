@@ -585,6 +585,18 @@ mod tests {
     }
 
     #[test]
+    fn a_file_has_room_past_more_zeros_than_go_ahead_of_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let room = |held: u64| {
+            std::fs::File::create(&path).unwrap().set_len(held).unwrap();
+            Appender::overwrite(&path).unwrap().room()
+        };
+        assert_eq!(room(2 * AHEAD), 0);
+        assert_eq!(room(2 * AHEAD + 1), 2 * AHEAD + 1);
+    }
+
+    #[test]
     fn a_directory_is_cleared_whether_it_is_there_or_not() {
         let dir = tempfile::tempdir().unwrap();
         let cleared = dir.path().join("cleared");
