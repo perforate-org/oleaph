@@ -888,9 +888,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/cuda"
           "$RUNNER_TEMP/cuda/bin/pip" install --no-deps --require-hashes -r crates/models/canon/nvcc.txt
           cuda="$(echo "$RUNNER_TEMP"/cuda/lib/python3*/site-packages/nvidia/cu13)"
-          echo "NVCC=$cuda/bin/nvcc" >> "$GITHUB_ENV"
-          echo "CUDA_LIB=$cuda/lib" >> "$GITHUB_ENV"
-          echo "CPATH=$cuda/include" >> "$GITHUB_ENV"
+          {
+            echo "NVCC=$cuda/bin/nvcc"
+            echo "CUDA_LIB=$cuda/lib"
+            echo "CPATH=$cuda/include"
+          } >> "$GITHUB_ENV"
       - name: What runs on an NVIDIA GPU
         if: matrix.name == 'NVIDIA'
         run: cargo clippy -p oleaph-canon -p oleaph-models --all-targets --features oleaph-models/nvidia --locked

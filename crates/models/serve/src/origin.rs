@@ -96,6 +96,12 @@ mod tests {
                 drawn: [15; 32]
             })
         );
+        let of = |at: u8, byte: u8| {
+            let digits = format!("{byte:02x}").repeat(32);
+            Origin::read(&format!("{at}-{digits}")).unwrap().seed()
+        };
+        assert_eq!(of(7, 15), of(8, 15));
+        assert_ne!(of(7, 15), of(7, 16));
         for wrong in [drawn.clone(), format!("x-{drawn}"), format!("7-{drawn}00")] {
             assert_eq!(Origin::read(&wrong), None, "{wrong}");
         }

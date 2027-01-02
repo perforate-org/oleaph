@@ -118,7 +118,7 @@ const ODD: [f64; 13] = [
 pub(crate) fn ln(x: f64) -> f64 {
     let bits = x.to_bits();
     let exponent = (bits >> 52).cast_signed().wrapping_sub(1023);
-    let fraction = f64::from_bits((bits & FRACTION) | (1023 << 52));
+    let fraction = f64::from_bits((bits & FRACTION).wrapping_add(1023 << 52));
     let (fraction, exponent) = if fraction > SQRT_2 {
         (fraction * 0.5, exponent.wrapping_add(1))
     } else {
@@ -205,6 +205,8 @@ mod tests {
             close(sin, (x * 0.7).sin(), 300.0);
             close(cos, (x * 0.7).cos(), 300.0);
         }
+        // One and the same number, whichever half of the range it counts to.
+        assert_eq!(ln(SQRT_2).to_bits(), 0x3fd6_2e42_fefa_39f1);
         assert_eq!(nearest(2.5), 2);
         assert_eq!(nearest(-3.5), -4);
         assert_eq!(pow2(-1022).to_bits(), f64::MIN_POSITIVE.to_bits());

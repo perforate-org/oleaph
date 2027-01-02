@@ -51,9 +51,11 @@ pub(super) struct MadeUp {
     tables: BTreeMap<String, Table>,
     kind: String,
     cut: usize,
+    files: usize,
 }
 
 impl MadeUp {
+    const HEAD: &str = "lm_head.weight";
     pub(super) const VOCABULARY: u32 = 300;
     pub(super) const HIDDEN: usize = 48;
     pub(super) const LAYERS: usize = 2;
@@ -108,6 +110,7 @@ impl MadeUp {
             tables: tables.collect(),
             kind: "BF16".to_owned(),
             cut: 0,
+            files: 1,
         }
     }
 
@@ -115,20 +118,41 @@ impl MadeUp {
         Model::open(self.written().path()).map(Arc::new)
     }
 
+    /// Its `config.json`.
+    pub(super) fn config(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.config).unwrap()
+    }
+
     /// A directory with its files.
     fn written(&self) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("config.json"),
-            serde_json::to_vec(&self.config).unwrap(),
-        )
-        .unwrap();
+        fs::write(dir.path().join("config.json"), self.config()).unwrap();
+        let each = self.tables.len().div_ceil(self.files);
+        for (at, tables) in self
+            .tables
+            .iter()
+            .collect::<Vec<_>>()
+            .chunks(each)
+            .enumerate()
+        {
+            fs::write(dir.path().join(Self::file(at)), self.file_of(tables)).unwrap();
+        }
+        dir
+    }
+
+    /// The name of the file `at` a place among them.
+    fn file(at: usize) -> String {
+        format!("model-{at}.safetensors")
+    }
+
+    /// What the file of `tables` holds.
+    fn file_of(&self, tables: &[(&String, &Table)]) -> Vec<u8> {
         let (mut head, mut numbers) = (serde_json::Map::new(), Vec::new());
         let _before = head.insert(
             "__metadata__".to_owned(),
             serde_json::json!({"format": "pt"}),
         );
-        for (name, table) in &self.tables {
+        for &(name, table) in tables {
             let from = numbers.len();
             numbers.extend(table.halves.iter().flat_map(|half| half.to_le_bytes()));
             let shape = if table.rows == 1 {
@@ -139,14 +163,37 @@ impl MadeUp {
             let entry = serde_json::json!({
                 "dtype": self.kind, "shape": shape, "data_offsets": [from, numbers.len()],
             });
-            assert!(head.insert(name.clone(), entry).is_none());
+            assert!(head.insert(name.to_owned(), entry).is_none());
         }
         let head = serde_json::to_vec(&head).unwrap();
         let length = u64::try_from(head.len()).unwrap().to_le_bytes();
         let mut file = [&length[..], &head, &numbers].concat();
         file.truncate(file.len() - self.cut);
-        fs::write(dir.path().join("model.safetensors"), file).unwrap();
-        dir
+        file
+    }
+
+    /// SHA-256 of each of its files.
+    pub(super) fn hashes(&self) -> Vec<[u8; 32]> {
+        let dir = self.written();
+        let hash = |at| Sha256::digest(fs::read(dir.path().join(Self::file(at))).unwrap());
+        (0..self.files).map(|at| hash(at).into()).collect()
+    }
+
+    /// Writes its tables to so many `files`.
+    pub(super) const fn split(&mut self, files: usize) {
+        self.files = files;
+    }
+
+    /// Gives it a matrix of its own for the logits.
+    pub(super) fn part(&mut self) {
+        let head = Table::noise("lm_head", [300, Self::HIDDEN], 0.0);
+        assert!(self.tables.insert(Self::HEAD.to_owned(), head).is_none());
+    }
+
+    /// The matrix for the logits.
+    pub(super) fn head(&self) -> &Table {
+        let own = self.tables.get(Self::HEAD);
+        own.unwrap_or_else(|| self.table("model.embed_tokens.weight"))
     }
 
     pub(super) fn configure(&mut self, name: &str, value: &str) {

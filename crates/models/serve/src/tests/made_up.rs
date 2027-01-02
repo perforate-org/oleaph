@@ -116,6 +116,7 @@ pub(super) struct Parrot {
     says: Vec<Token>,
     /// At each place, how many tokens were read, and where the first was picked.
     read: [(usize, Option<usize>); 2],
+    context: usize,
 }
 
 impl Parrot {
@@ -123,7 +124,13 @@ impl Parrot {
         Self {
             says: tokens(says),
             read: [(0, None); 2],
+            context: 400,
         }
+    }
+
+    /// The same, which takes texts of so many tokens.
+    pub(super) fn with_context(self, context: usize) -> Self {
+        Self { context, ..self }
     }
 }
 
@@ -137,7 +144,7 @@ impl Engine for Parrot {
     }
 
     fn context(&self) -> usize {
-        400
+        self.context
     }
 
     fn batch(&self) -> usize {

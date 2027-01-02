@@ -228,9 +228,9 @@ impl<E: Engine> Writer<E> {
         self.waiting.is_empty() && self.open.iter().all(Option::is_none)
     }
 
-    /// Reads a batch: first the last token of each answer that only waits for
-    /// its next, then of the other texts what there is room for, the oldest
-    /// first. Tells which answers went on.
+    /// Reads a batch: what there is room for, the oldest request first. So each
+    /// answer that was begun goes on before a later text is read. Tells which
+    /// answers went on.
     ///
     /// # Errors
     ///
@@ -256,7 +256,7 @@ impl<E: Engine> Writer<E> {
             .zip(&mut self.open)
             .filter_map(|(place, open)| Some((place, open.as_mut()?)))
             .collect();
-        turns.sort_by_key(|(_, open)| (open.unread().min(2), open.ticket));
+        turns.sort_by_key(|(_, open)| open.ticket);
         let mut room = self.engine.batch();
         let parts: Vec<_> = turns
             .into_iter()
@@ -297,14 +297,6 @@ impl<E: Engine> Writer<E> {
 }
 
 impl Open {
-    /// How many tokens of the text and of its draft were not read.
-    fn unread(&self) -> usize {
-        self.text
-            .len()
-            .saturating_add(self.ahead().len())
-            .saturating_sub(self.read)
-    }
-
     /// What the draft says comes after the text: nothing once it was wrong.
     fn ahead(&self) -> &[Token] {
         let answer = self.text.get(self.asked.prompt.len()..).unwrap_or_default();

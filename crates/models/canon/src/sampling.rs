@@ -128,6 +128,16 @@ mod tests {
     }
 
     #[test]
+    fn noise_is_as_it_is_defined() {
+        for word in [0, 1, 1 << 31, u32::MAX] {
+            let between = (f64::from(word) + 0.5) / 2_f64.powi(32);
+            let defined = -(-between.ln()).ln();
+            let noise = f64::from(gumbel(word));
+            assert!((noise - defined).abs() < 2e-6, "{noise} is not {defined}");
+        }
+    }
+
+    #[test]
     fn a_token_comes_as_often_as_it_is_likely() {
         // Ten tokens, so that more than one block of noise is used: the last is
         // as likely as the others together at the temperature 1.

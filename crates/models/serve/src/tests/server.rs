@@ -116,6 +116,11 @@ async fn an_answer_has_the_form_that_openai_gives_it() {
     let (_, again) = serving.chat(json!({})).await;
     assert_ne!(again["id"], told["id"]);
     assert_eq!(again["system_fingerprint"], told["system_fingerprint"]);
+    let desk = Desk::open(Parrot::new("<|im_end|>").with_context(300), 9).unwrap();
+    let shorter = Serving::with(Server::new("parrot", [7; 32], talk(), desk)).await;
+    let (_, silent) = shorter.chat(json!({})).await;
+    assert_ne!(silent["system_fingerprint"], told["system_fingerprint"]);
+    assert_eq!(silent["choices"][0]["message"]["content"], "");
 }
 
 #[tokio::test]
@@ -152,6 +157,7 @@ async fn an_answer_ends_where_the_request_says() {
             4,
         ),
         (json!({ "stop": " t" }), "one", "stop", 5),
+        (json!({ "stop": "two!" }), "one two", "stop", 8),
         (json!({ "stop": ["w", "", "e"] }), "on", "stop", 3),
     ] {
         let (_, told) = serving.chat(more).await;
@@ -227,6 +233,11 @@ async fn a_stream_tells_the_same_bit_by_bit() {
         );
         assert!(one.get("usage").is_none());
     }
+    // Who does not ask how many tokens there were is not told.
+    let mut body = body;
+    body["stream_options"] = Value::Null;
+    let (_, short) = serving.ask(CHAT, "", &body.to_string()).await;
+    assert_eq!(events(&short).len(), told.len() + 1);
 }
 
 #[tokio::test]
@@ -277,6 +288,18 @@ async fn who_says_what_an_answer_is_made_of_is_told_at_once_why_there_is_none() 
     let (wrong, why) = serving.ask(CHAT, "oleaph-asked: 1\r\n", &body("")).await;
     assert_eq!(wrong, 400);
     assert!(why.contains("oleaph-asked is"), "{why}");
+}
+
+#[tokio::test]
+async fn a_part_that_is_no_text_is_refused_even_if_it_has_some() {
+    let serving = Serving::of("x<|im_end|>", 9).await;
+    let content = json!([{ "type": "image", "text": "hi" }]);
+    let messages = json!([{ "role": "user", "content": content }]);
+    let (status, told) = serving.chat(json!({ "messages": messages })).await;
+    assert_eq!(status, 400);
+    let why = told["error"]["message"].as_str().unwrap();
+    let begins = "the model reads text alone, not image";
+    assert!(why.starts_with(begins), "{why}");
 }
 
 #[tokio::test]

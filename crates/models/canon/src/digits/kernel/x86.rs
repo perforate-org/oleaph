@@ -32,8 +32,14 @@ enum Kind {
 impl Vectors {
     /// Those that this machine has, the fastest first.
     pub(super) fn all() -> impl Iterator<Item = Self> {
-        let wide = is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vnni");
-        let wide = wide.then_some(Self(Kind::Avx512));
+        let wide = [
+            is_x86_feature_detected!("avx512bw"),
+            is_x86_feature_detected!("avx512vnni"),
+        ];
+        let wide = wide
+            .into_iter()
+            .all(|has| has)
+            .then_some(Self(Kind::Avx512));
         let narrow = is_x86_feature_detected!("avx2").then_some(Self(Kind::Avx2));
         wide.into_iter().chain(narrow)
     }

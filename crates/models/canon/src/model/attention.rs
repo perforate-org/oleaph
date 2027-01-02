@@ -65,7 +65,6 @@ impl Attention {
             && [&self.keys, &self.values]
                 .iter()
                 .all(|matrix| matrix.rows() == KEPT * HEAD)
-            && queries > 0
             && queries.is_multiple_of(KEPT * HEAD)
             && (self.out.cols(), self.out.rows()) == (queries, hidden)
             && self.query_norm.length() == HEAD

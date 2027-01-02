@@ -120,6 +120,6 @@ pub(super) fn logits(model: &MadeUp, text: &[Token]) -> Vec<f64> {
     }
     let last = table("norm");
     x.iter()
-        .flat_map(|x| times(&embedding, &norm(&last, x)))
+        .flat_map(|x| times(model.head(), &norm(&last, x)))
         .collect()
 }

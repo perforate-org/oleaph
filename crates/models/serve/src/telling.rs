@@ -133,13 +133,10 @@ impl Telling {
     fn heard(&mut self, tokens: &[Token], ended: Option<Ended>) -> tokenizers::Result<Step> {
         let mut pieces = Vec::new();
         let mut heard = Heard::More;
-        // One by one, so that no count depends on how many came at once.
+        // The model writes nothing after the token that has the reply stop.
         for &token in tokens {
             self.written = self.written.saturating_add(1);
             heard = self.reply.take(token, &mut pieces)?;
-            if heard == Heard::Stop {
-                break;
-            }
         }
         if heard == Heard::More && ended.is_some() {
             heard = self.reply.finish(&mut pieces)?;

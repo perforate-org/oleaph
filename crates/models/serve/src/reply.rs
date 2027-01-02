@@ -227,8 +227,6 @@ impl Reply {
 
 /// Where `stop` may begin in `text`, with the rest of it to come.
 fn begins(text: &str, stop: &str) -> Option<usize> {
-    let places = text.char_indices().map(|(at, _)| at);
-    places
-        .filter(|&at| text.len().saturating_sub(at) < stop.len())
-        .find(|&at| text.get(at..).is_some_and(|end| stop.starts_with(end)))
+    let mut places = text.char_indices().map(|(at, _)| at);
+    places.find(|&at| text.get(at..).is_some_and(|end| stop.starts_with(end)))
 }

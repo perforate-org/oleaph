@@ -32,8 +32,7 @@ pub(crate) struct Chat {
     stop: Option<Stops>,
     #[serde(default, deserialize_with = "delivery")]
     stream: Delivery,
-    #[serde(default)]
-    stream_options: Streaming,
+    stream_options: Option<Streaming>,
     reasoning_effort: Option<Effort>,
     /// What the model's template is given besides, as vLLM has it.
     #[serde(rename = "chat_template_kwargs")]
@@ -84,7 +83,7 @@ fn delivery<'de, D: Deserializer<'de>>(from: D) -> Result<Delivery, D::Error> {
 }
 
 /// What a stream is to have.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Streaming {
     include_usage: Option<bool>,
 }
@@ -230,7 +229,8 @@ impl Chat {
 
     /// Whether a stream is to end with how many tokens there were.
     pub(crate) fn tells_usage(&self) -> bool {
-        self.stream_options.include_usage == Some(true)
+        let options = self.stream_options.as_ref();
+        options.is_some_and(|options| options.include_usage == Some(true))
     }
 
     /// What to ask the model of `talk`, which picks with `seed` unless the

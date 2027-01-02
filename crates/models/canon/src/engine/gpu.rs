@@ -385,12 +385,13 @@ impl<D: Device> Gpu<D> {
         let mut done = 0_usize;
         for times in D::TIMES {
             let (often, tokens) = times.of(tokens.saturating_sub(done));
-            if often > 0 {
-                let numbers = [matrix.cols, matrix.rows, done, done];
-                let count = often.saturating_mul(matrix.rows);
-                self.run(times.step(), &buffers, &numbers, count)?;
-                done = done.saturating_add(tokens);
+            if often == 0 {
+                continue;
             }
+            let numbers = [matrix.cols, matrix.rows, done, done];
+            let count = often.saturating_mul(matrix.rows);
+            self.run(times.step(), &buffers, &numbers, count)?;
+            done = done.saturating_add(tokens);
         }
         Ok(())
     }

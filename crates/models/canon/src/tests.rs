@@ -6,6 +6,7 @@ mod plain;
 use std::sync::Arc;
 
 use made_up::MadeUp;
+use sha2::{Digest as _, Sha256};
 
 use crate::{digits::Kernel, *};
 
@@ -123,7 +124,24 @@ fn a_text_is_no_longer_than_the_engine_is_told() {
     let model = MadeUp::default().open().unwrap();
     let whole = Gpu::emulated(Arc::clone(&model), 2, 1000).unwrap();
     assert_eq!((whole.context(), whole.places()), (model.context(), 2));
-    let gpu = Gpu::emulated(Arc::clone(&model), 1, 30).unwrap();
+    assert_eq!(whole.batch(), 64);
+    let other = Token::new(MadeUp::VOCABULARY);
+    assert_eq!(
+        [Token::new(0), other].map(|token| whole.knows(token)),
+        [true, false]
+    );
+    assert_eq!(Cpu::new(Arc::clone(&model), 3, 30).places(), 3);
+    let mut gpu = Gpu::emulated(Arc::clone(&model), 1, 30).unwrap();
+    let all = prompt(30);
+    let mut read = |tokens| {
+        let part = Part::new(Place::new(0), tokens, 1, sampling(0.0));
+        gpu.read(&[part]).map(|picked| picked[0].len())
+    };
+    assert_eq!(read(&all).unwrap(), 1);
+    let why = read(&all[..1]).unwrap_err().to_string();
+    assert!(why.contains("longer than the context"), "{why}");
+    assert!(format!("{gpu:?}").contains("lengths: [31]"), "{gpu:?}");
+    gpu.keep(Place::new(0), 0);
     let cpu = Cpu::new(Arc::clone(&model), 1, 30);
     let right = alone(&model, asked(20, 10)).0;
     for (answers, _) in [written(gpu, [asked(20, 40)]), written(cpu, [asked(20, 40)])] {
@@ -192,6 +210,8 @@ fn an_answer_ends_with_its_end_or_when_it_is_as_long_as_it_may_be() {
 
     // Or with the token that is enough for who hears it.
     let mut heard = 0;
+    let silent = asked(1, 1).heard_by(|_| Hears::More);
+    assert!(format!("{silent:?}").contains("Listener(..)"));
     let fifth = asked(10, 40).heard_by(move |_| {
         heard += 1;
         if heard == 5 {
@@ -257,7 +277,14 @@ fn a_request_that_nobody_waits_for_leaves_its_place() {
 /// What the model computes is Qwen3, close to what floating-point numbers give.
 #[test]
 fn the_logits_are_those_of_the_published_model() {
-    let made_up = MadeUp::default();
+    let mut made_up = MadeUp::default();
+    compares(&made_up);
+    made_up.part();
+    compares(&made_up);
+}
+
+/// Compares the logits of a model with those of floating-point numbers.
+fn compares(made_up: &MadeUp) {
     let model = made_up.open().unwrap();
     let text = prompt(40);
     let spots: Vec<_> = (0..text.len()).map(|at| model::Spot::new(0, at)).collect();
@@ -267,7 +294,7 @@ fn the_logits_are_those_of_the_published_model() {
         .collect();
     let x = model.read(&text, &spots, &mut kept, Kernel::Plain);
     let ours = model.logits(&[&x], Kernel::Plain);
-    let theirs = plain::logits(&made_up, &text);
+    let theirs = plain::logits(made_up, &text);
     assert_eq!(ours.len(), theirs.len());
     let most = theirs
         .iter()
@@ -277,6 +304,35 @@ fn the_logits_are_those_of_the_published_model() {
             (f64::from(*our) - their).abs() < 2e-5 * most,
             "{our} is not {their}"
         );
+    }
+}
+
+#[test]
+fn a_model_is_known_by_the_hash_of_its_files() {
+    let mut made_up = MadeUp::default();
+    let whole = made_up.open().unwrap();
+    assert_eq!(whole.digest(), made_up.hashes()[0]);
+    let gpu = Gpu::emulated(Arc::clone(&whole), 1, 30).unwrap();
+    let cpu = Cpu::new(Arc::clone(&whole), 1, 30);
+    assert_eq!([gpu.model(), cpu.model()], [whole.digest(); 2]);
+
+    made_up.split(3);
+    let parts = made_up.open().unwrap();
+    let all: Digest = Sha256::digest(made_up.hashes().concat()).into();
+    assert_eq!(parts.digest(), all);
+    assert_eq!(alone(&parts, asked(5, 9)), alone(&whole, asked(5, 9)));
+}
+
+#[test]
+fn a_file_that_is_none_of_a_model_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = MadeUp::default().config();
+    std::fs::write(dir.path().join("config.json"), config).unwrap();
+    for (length, why) in [(1_u64 << 27, "EOF"), ((1 << 27) + 1, "its head has no end")] {
+        let head = length.to_le_bytes();
+        std::fs::write(dir.path().join("model.safetensors"), head).unwrap();
+        let told = Model::open(dir.path()).unwrap_err().to_string();
+        assert!(told.contains(why), "{told}");
     }
 }
 
@@ -313,6 +369,6 @@ fn another_kind_of_model_is_refused() {
         let told = made_up.open().unwrap_err().to_string();
         assert!(told.contains("do not fit each other"), "{name}: {told}");
     }
-    assert!(why(|made_up| made_up.cut(1)).contains("model.safetensors"));
+    assert!(why(|made_up| made_up.cut(1)).contains("model-0.safetensors"));
     assert!(why(|made_up| made_up.kind("F32")).contains("no table of bfloat16"));
 }
