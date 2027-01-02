@@ -248,6 +248,9 @@ below are covered so far.
 | which seals the older files with the new key | Test: [`a_new_key_takes_over_from_an_old_one`](../crates/node/src/args/archival/sealed.rs) |
 | The database keeps running when the archive fails. | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
 | it stands still when rounds fail or hang | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
+| nodes put the program that they run into the archive as well | Test: [`a_node_notes_every_hour_which_program_it_runs`](../crates/node/src/chores/archive/program.rs) |
+| Every release takes programs out, whichever put them there. | Test: [`a_program_comes_out_of_the_archive_that_another_release_wrote`](../crates/node/src/args/archival/program.rs) |
+| A program that no node runs any more stays as long as the moments do. The last one always stays. | Test: [`a_program_goes_once_it_was_not_used_for_long_unless_none_was_later`](../crates/disk/program/src/tests.rs) |
 | A restore starts a new space. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It is checked against the old charter, so nobody has to trust another member. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It should be the same for all. | Test: [`every_member_of_a_committee_goes_back_to_the_same_state`](../crates/node/tests/console/archive.rs) |

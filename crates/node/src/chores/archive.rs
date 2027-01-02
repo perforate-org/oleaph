@@ -15,7 +15,8 @@
 //! the shards applied: a node sends those it keeps ([`Bodies`]). One that
 //! only other nodes keep yet follows with their next rounds. What this
 //! node's replicas of BFT shards decided goes last, each member's for
-//! itself ([`lines`]).
+//! itself ([`lines`]). Every hour each node sees to it that the program it runs
+//! is there as well, which reads all of that when a later one does not.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -24,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{BftReplica, Replica, Store};
+use oleaph_program::{Program, Programs};
 use oleaph_raft::{Archive, Audit, Broken, Checkup, Deadline, Sent, Trim};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::Command;
@@ -35,10 +37,12 @@ use crate::charter::restore::BODIES;
 use crate::charter::restore::unsound;
 use crate::chores::archive::bodies::{Bodies, Reach, Those, blocking, is_recent};
 use crate::chores::archive::lines::Lines;
+use crate::chores::archive::program::Noting;
 use crate::chores::archive::tally::{Ended, Tally};
 
 pub mod bodies;
 pub mod lines;
+mod program;
 pub mod returns;
 pub mod tally;
 
@@ -67,6 +71,7 @@ pub struct Archiving {
     lines: Lines,
     checks: Checks,
     trims: Trims,
+    noting: Option<Noting>,
     bodies: Option<Bodies>,
     /// When every body the archive lacked was sent last.
     whole: Option<SystemTime>,
@@ -147,6 +152,7 @@ impl Archiving {
             pace: Pace { since: None },
             checks: Checks::new(),
             trims: Trims::new(kept),
+            noting: None,
             bodies: None,
             whole: None,
             health: Health::Sending,
@@ -158,6 +164,13 @@ impl Archiving {
     #[must_use]
     pub fn with(mut self, bodies: Bodies) -> Self {
         self.bodies = Some(bodies);
+        self
+    }
+
+    /// The same, of a node that runs `program`, if that is to be kept.
+    #[must_use]
+    pub fn running(mut self, program: Option<Program>) -> Self {
+        self.noting = program.map(Noting::of);
         self
     }
 
@@ -214,6 +227,9 @@ impl Archiving {
             let bodies = self.bodies.as_ref();
             let on = (&self.archive, bodies);
             said.extend(self.trims.next(on, trimming, &mut self.tally).await);
+        }
+        if let Some(noting) = &mut self.noting {
+            said.extend(noting.next(&self.archive).await);
         }
         let idle = self.idle(&replicas);
         let (archive, node) = (self.archive.clone(), store.id());
@@ -517,7 +533,11 @@ impl Trimming {
     ) -> Result<(), Broken> {
         // It sends the bodies that the archive lacks, maybe before any round.
         let own = archive.clone();
-        blocking(move || own.claim()).await?;
+        blocking(move || {
+            own.claim()?;
+            Ok(Programs::of(own.vault()).trim(kept)?)
+        })
+        .await?;
         if matches!(self.0, Those::Every(_)) {
             let trim = Trim::of(archive.clone());
             let _trimmed = blocking(move || trim.before(Deadline::of(kept), now)).await?;
@@ -564,9 +584,9 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
-    use oleaph_release::RELEASE;
-
+    use oleaph_program::{Program, Programs};
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
+    use oleaph_release::RELEASE;
     use oleaph_shard::{ShardId, SpaceId};
 
     use super::{
@@ -765,6 +785,21 @@ mod tests {
         let archive = Archive::new(root.path().join("new"));
         trim(archive.clone()).await.unwrap();
         assert_eq!(archive.vault().names("release").unwrap(), [RELEASE]);
+
+        // Of two programs, the one that ran before goes.
+        for name in ["one", "two"] {
+            let path = root.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            let programs = Programs::of(archive.vault());
+            programs.note(&Program::at(&path).unwrap()).unwrap();
+        }
+        trim(archive.clone()).await.unwrap();
+        let kept = || Programs::of(archive.vault()).kept().unwrap().len();
+        assert_eq!(kept(), 2, "since the start of 1970");
+        let all = Trimming(Those::Every(BTreeSet::new()));
+        let far = SystemTime::UNIX_EPOCH + Duration::from_hours(24 * 365 * 1000);
+        all.trim(archive.clone(), None, (far, far)).await.unwrap();
+        assert_eq!(kept(), 1);
 
         let foreign = Archive::new(root.path().join("foreign"));
         foreign.vault().put("release", "7.7.0", b"").unwrap();

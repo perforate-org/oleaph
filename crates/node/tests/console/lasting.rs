@@ -1,9 +1,26 @@
 //! An archive copied outside its cluster, and restored from there once both are
 //! gone.
 
+use oleaph_node::args::{Invocation, parse};
+use oleaph_program::{Program, Programs};
+
 use super::archive::{archived, archived_until, chartered, past, rewound};
 use super::objects::{SECRET, answering, keeping, s3, sealing, seated};
 use super::{Console, ask_for, once};
+
+/// Has the archive that `options` tell hold a program, made at `path`: a node
+/// that is built for tests puts none there.
+fn run_by(options: &[&str], path: &std::path::Path) {
+    let line = [&["archive"], options].concat();
+    let line = line.into_iter().map(str::to_owned);
+    let Ok(Invocation::Archive(place)) = parse(line) else {
+        panic!("an archive: {options:?}");
+    };
+    std::fs::write(path, "a program").unwrap();
+    let program = Program::at(path).unwrap();
+    let archive = place.open().unwrap();
+    Programs::of(archive.vault()).note(&program).unwrap();
+}
 
 /// Where an archive is, where it is copied to, and where it comes back.
 struct Lasting {
@@ -179,6 +196,9 @@ fn a_bft_space_comes_back_from_copies_of_its_archive() {
     }
     let before = past(&mut first, &ours, "");
     let shown_past = past(&mut first, &ours, &before);
+    let (is_read, none) = once("program", &ours);
+    assert!(is_read && none == "no program is there", "{none}");
+    run_by(&ours, &states.join("program"));
     let (copied, said) = lasting.copy(&ours);
     assert!(copied, "{said}");
     assert!(first.quit().is_empty(), "nothing more");
@@ -186,6 +206,11 @@ fn a_bft_space_comes_back_from_copies_of_its_archive() {
 
     let (brought, shown) = lasting.bring(&back);
     assert!(brought, "{shown}");
+    let taken = states.join("taken");
+    let to = ["--to", taken.to_str().unwrap()];
+    let (is_there, told) = once("program", &[&back[..], &to].concat());
+    assert!(is_there, "{told}");
+    assert_eq!(std::fs::read(&taken).unwrap(), b"a program");
     let covered = shown.lines().find(|line| line.contains("s40 (bft): "));
     let covered = covered.unwrap_or_else(|| panic!("of the shard: {shown}"));
     let then = archived_until(covered);

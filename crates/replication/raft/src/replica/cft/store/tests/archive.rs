@@ -760,9 +760,12 @@ fn an_archive_of_another_release_is_refused() {
     let (other, unnamed) = (root.path().join("other"), root.path().join("unnamed"));
     std::fs::create_dir_all(other.join("release/7.7.0")).unwrap();
     std::fs::create_dir_all(unnamed.join("log")).unwrap();
-    for foreign in [other, unnamed].map(Archive::new) {
+    for (foreign, can_be_read) in [(other, true), (unnamed, false)] {
+        let foreign = Archive::new(foreign);
         for told in [foreign.check(), foreign.claim()] {
             assert!(matches!(told, Err(Broken::Release(_))), "{told:?}");
+            let told = told.unwrap_err().to_string();
+            assert_eq!(told.contains("`oleaph program`"), can_be_read, "{told}");
         }
     }
 }
