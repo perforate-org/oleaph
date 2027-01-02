@@ -522,8 +522,8 @@ impl Serving {
     /// own origins under `hosting` if given, and at the domains that the name
     /// server at `domains` says are theirs, if given, and lets anyone read the
     /// spaces `open` as it says. The publishers of `records` put versions of
-    /// apps, by the keys that `services` fetches. How it answers the requests for the apps' pages it counts in
-    /// `views`.
+    /// apps, by the keys that `services` fetches, and `sender` sends the requests that
+    /// apps await. How it answers the requests for the apps' pages it counts in `views`.
     ///
     /// # Errors
     ///
@@ -533,7 +533,7 @@ impl Serving {
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
-        (records, services): (Records, oleaph_publish::Web),
+        (records, services, sender): (Records, oleaph_publish::Web, oleaph_http::Sender),
         (views, statements): (Arc<Views>, Arc<Statements>),
     ) -> std::io::Result<Self> {
         Ok(Self {
@@ -544,10 +544,7 @@ impl Serving {
             intake: Intake::new(records, services),
             views,
             statements,
-            outside: oleaph_http::Outside::new(
-                oleaph_http::Sender::new(crate::chores::outcall::PATIENCE)
-                    .map_err(std::io::Error::other)?,
-            ),
+            outside: oleaph_http::Outside::new(sender),
             remote: None,
         })
     }
@@ -1775,7 +1772,11 @@ mod tests {
             Trust::keys_only(),
             (None, None),
             BTreeSet::new(),
-            (records, oleaph_publish::Web::new().unwrap()),
+            (
+                records,
+                oleaph_publish::Web::new().unwrap(),
+                crate::chores::outcall::sender(None).unwrap(),
+            ),
             (Arc::default(), statements),
         );
         let apps = Apps::new(client, serving.unwrap());

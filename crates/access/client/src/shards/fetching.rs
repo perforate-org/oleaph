@@ -9,8 +9,8 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Answers, Call, Chance, Deadline, Destinations, Fetched, Interpreted, Metered, Outcome, Request,
-    Stamp, Version, Wanted,
+    Addressee, Answers, Call, Chance, Deadline, Destinations, Fetched, Interpreted, Metered,
+    Outcome, Request, Stamp, Version, Wanted,
 };
 use oleaph_watches::Footing;
 
@@ -21,8 +21,8 @@ use crate::shards::{Error, Shards};
 /// How long a call that awaits answers may take, all its runs together.
 pub(crate) const LASTS: Duration = Duration::from_secs(30);
 
-/// How long one request may take.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// How long one may that asks a model and holds nothing meanwhile.
+const LASTS_WITH_MODELS: Duration = Addressee::Model.patience();
 
 /// Sends the HTTP requests of apps.
 pub trait Fetches: fmt::Debug + Send + Sync {
@@ -41,6 +41,8 @@ pub trait Fetches: fmt::Debug + Send + Sync {
 pub(crate) struct Fetching<'call> {
     fetches: &'call dyn Fetches,
     call: Call,
+    /// When it was first made.
+    since: Deadline,
     /// Until when it may run.
     until: Deadline,
     answers: Answers,
@@ -61,6 +63,7 @@ impl<'call> Fetching<'call> {
         Self {
             fetches,
             call,
+            since: now,
             until: now.after(LASTS),
             answers: Answers::from(chance),
             footing: Footing::New,
@@ -151,8 +154,13 @@ impl<'call> Fetching<'call> {
         shards: &impl Shards,
         (wanted, places): (&Wanted, &Destinations),
     ) -> Result<(), Outcome> {
+        let now = shards.now();
         if !wanted.only_reads() {
             self.footing = Footing::Paid;
+            // Others wait for what it holds from now on.
+            self.until = self.until.min(now.after(LASTS));
+        } else if wanted.asks_models() && self.footing == Footing::New {
+            self.until = self.since.after(LASTS_WITH_MODELS);
         }
         let Some(mut answers) = self.answers.clone().after(wanted) else {
             let why = format!(
@@ -160,15 +168,15 @@ impl<'call> Fetching<'call> {
                 Wanted::MOST
             );
             return Err(Outcome::Called {
-                at: Stamp::new(Version::ZERO, shards.now()),
+                at: Stamp::new(Version::ZERO, now),
                 reply: Interpreted::Failed(why.into_bytes()),
                 burned: wanted.burned(),
             });
         };
-        let left = self.until.nanos().saturating_sub(shards.now().nanos());
-        let patience = PATIENCE.min(Duration::from_nanos(left));
+        let left = Duration::from_nanos(self.until.nanos().saturating_sub(now.nanos()));
         let fetches = self.fetches;
         let sending = wanted.requests().map(|(want, name, request)| async move {
+            let patience = request.addressee().patience().min(left);
             let answer = fetches.fetch(places, (name, request), patience).await;
             (want, shards.now(), answer)
         });

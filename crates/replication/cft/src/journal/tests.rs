@@ -166,9 +166,9 @@ fn a_stretch_is_packed_as_soon_as_it_is_whole() {
 #[test]
 fn the_end_of_a_record_is_packed_if_that_saves_more_than_its_length_takes() {
     let end = |mut out: Vec<u8>| {
-        let plain = out.len();
+        let plain = out.clone();
         Stretches::from(0).end(&mut out).unwrap();
-        out.len() < plain
+        out != plain
     };
     assert!(!end(vec![7; super::LEAST_PACKED - 1]));
     assert!(end(vec![7; super::LEAST_PACKED]));

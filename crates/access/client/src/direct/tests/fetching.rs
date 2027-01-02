@@ -189,6 +189,41 @@ fn a_request_waits_no_longer_than_its_call_may_take() {
     assert_eq!(patience, [10, 10, 3]);
 }
 
+/// It wants the answer of a model.
+fn wants_model() -> Reply {
+    let mut asking = Asking::default();
+    let model = Request::new(Method::Post, "http://models.internal/v1/messages", 1);
+    assert!(asking.ask(model).unwrap().is_none());
+    let wanted = Box::new(asking.wanted().unwrap());
+    Reply::Stopped(Stopped::Wants(wanted, places()))
+}
+
+/// How many seconds each of the requests that `wants` ask for may take, which
+/// take 9 each.
+fn patience(wants: impl IntoIterator<Item = Reply>) -> Vec<u64> {
+    let mut shards = Scripted::new(wants.into_iter().chain([replied()]));
+    shards.takes = Duration::from_secs(9);
+    let echo = Echo::default();
+    assert!(made(&shards, &echo).is_ok());
+    let sent = echo.0.lock();
+    sent.iter().map(|sent| sent.3.as_secs()).collect()
+}
+
+//= docs/apps.md#ask-a-model
+//# A call that asks a model waits at most 5 minutes in all, and nothing else
+//# waits for it meanwhile.
+//= docs/apps.md#ask-a-model
+//# once it has sent another server a `POST` it waits at most 30 seconds more.
+#[test]
+fn a_call_that_asks_a_model_may_take_longer_until_others_wait_for_it() {
+    let asks = || [wants_model(), wants_model()];
+    assert_eq!(patience(asks()), [291, 282]);
+    let after = asks().into_iter().chain([wants(0..1), wants_model()]);
+    assert_eq!(patience(after), [291, 282, 10, 21]);
+    let before = [wants(0..1), wants_model()];
+    assert_eq!(patience(before), [10, 12]);
+}
+
 //= docs/apps.md#await-the-answer
 //# In a `cft` space it works only while the app answers an HTTP request.
 #[test]

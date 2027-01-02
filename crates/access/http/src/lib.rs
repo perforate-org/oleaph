@@ -396,7 +396,8 @@ pub use answer::REQUEST;
 pub use answer::{EARLIER, PACKED, POINTER};
 pub use asked::{Hosting, LISTED, Names, NotHosting};
 pub use calls::{
-    Allowed, Calling, Inside, Outside, Sender, Sending, Unmade, inside_host, is_public,
+    Allowed, BadModels, Calling, Inside, Models, Outside, Sender, Sending, Unmade, inside_host,
+    is_public,
 };
 pub use oleaph_web::PERSON;
 pub use pages::{Viewed, Views};

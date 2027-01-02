@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use oleaph_codec::{DecodeError, Reader};
 
+use super::addressee::Addressee;
 use super::{Fetched, Outcalled, Request, put_fetched, read_fetched};
 use crate::across::Deadline;
 use crate::command::body::Chance;
@@ -106,7 +107,14 @@ impl Wanted {
     #[must_use]
     pub fn only_reads(&self) -> bool {
         let mut requests = self.requests.iter();
-        requests.all(|(_, request)| request.method().only_reads())
+        requests.all(|(_, request)| request.only_reads())
+    }
+
+    /// Whether one of them is for a model.
+    #[must_use]
+    pub fn asks_models(&self) -> bool {
+        let mut requests = self.requests.iter();
+        requests.any(|(_, request)| request.addressee() == Addressee::Model)
     }
 
     /// Appends `draws | chance | at | burned u64 | count u32 | (nth u32 | request)*`.
