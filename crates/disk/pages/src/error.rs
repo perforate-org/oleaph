@@ -18,9 +18,9 @@ pub enum PagesError {
     /// The list of the checkpoint's files does not decode.
     #[error("the checkpoint's list of files does not decode: {0}")]
     Current(DecodeError),
-    /// A file's header does not decode.
-    #[error("the header of {path} does not decode: {error}")]
-    Header {
+    /// What tells where a file's pages are does not decode.
+    #[error("the end of {path} does not decode: {error}")]
+    Tail {
         /// The file.
         path: PathBuf,
         /// Why.
@@ -65,7 +65,7 @@ impl PagesError {
     pub fn is_loss(&self) -> bool {
         match self {
             Self::Io(error) => loss::unread(error),
-            Self::Current(error) | Self::Header { error, .. } => loss::misread(*error),
+            Self::Current(error) | Self::Tail { error, .. } => loss::misread(*error),
             Self::Damaged { .. } => true,
             Self::Stale | Self::Unmatched { .. } | Self::Taken => false,
         }

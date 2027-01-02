@@ -15,6 +15,7 @@ crc32c.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-hands.workspace = true
+oleaph-packed = { workspace = true, features = ["close"] }
 oleaph-wal.workspace = true
 thiserror.workspace = true
 

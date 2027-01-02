@@ -191,7 +191,11 @@ fn awaiting(compaction: Compaction) -> Driver<Wire, Record> {
 }
 
 fn write(driver: &mut Driver<Wire, Record>) {
-    let (_, step) = driver.core.propose([b"write".to_vec()]).unwrap();
+    write_all(driver, b"write");
+}
+
+fn write_all(driver: &mut Driver<Wire, Record>, command: &[u8]) {
+    let (_, step) = driver.core.propose([command.to_vec()]).unwrap();
     let written = step.writes().last().unwrap().id();
     driver.carry(step).unwrap();
     driver.step(Event::Synced(written)).unwrap();
@@ -224,6 +228,24 @@ fn a_leader_waits_for_no_other_once_its_log_is_as_long_as_it_may_be() {
     assert_eq!(images(&driver), 0, "n2 takes the last");
     write(&mut driver);
     assert_eq!(images(&driver), 1);
+}
+
+#[test]
+fn a_leader_that_is_written_to_no_more_takes_an_image_of_what_it_holds() {
+    let rest = Duration::from_millis(20);
+    let (mut driver, _posts) = leading();
+    driver.backlog = Backlog::new(Compaction::never().at_rest(rest));
+    let start = driver.clock.now();
+    driver.clock = Box::new(Stopped::at(start));
+    write_all(&mut driver, &vec![7; 1 << 20]);
+    driver.clock = Box::new(Stopped::at(start.after(19)));
+    driver.tick().unwrap();
+    assert_eq!(images(&driver), 0, "more may come");
+    driver.clock = Box::new(Stopped::at(start.after(20)));
+    driver.tick().unwrap();
+    assert_eq!(images(&driver), 1);
+    driver.tick().unwrap();
+    assert_eq!(images(&driver), 1, "nothing came since");
 }
 
 /// The image comes from the leader and from the other members that the

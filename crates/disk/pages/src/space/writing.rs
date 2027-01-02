@@ -243,7 +243,7 @@ fn write_file(
             PagesError::Io(error) => error,
             // Carried through the file system's error, and back.
             other @ (PagesError::Current(_)
-            | PagesError::Header { .. }
+            | PagesError::Tail { .. }
             | PagesError::Damaged { .. }
             | PagesError::Stale
             | PagesError::Unmatched { .. }

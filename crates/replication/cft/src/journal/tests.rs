@@ -81,7 +81,7 @@ fn a_record_that_keeps_more_than_the_log_held_is_refused() {
 
 #[test]
 fn records_no_journal_writes_are_refused() {
-    for (record, tag) in [(vec![7_u8], 7_u8), (vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 9], 9)] {
+    for (record, tag) in [(vec![8_u8], 8_u8), (vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 9], 9)] {
         let dir = tempfile::tempdir().unwrap();
         let (mut wal, _) = Wal::open(dir.path(), Options::default(), Start::Oldest, |_, _| {
             Ok::<(), std::io::Error>(())
@@ -95,6 +95,87 @@ fn records_no_journal_writes_are_refused() {
             "{refused}"
         );
     }
+}
+
+/// A command of `len` bytes, all alike.
+fn long(len: usize) -> Entry {
+    Entry::new(Term::new(1), Payload::Command(vec![7; len].into()))
+}
+
+#[test]
+fn a_long_record_takes_less_than_it_holds_and_reads_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let whole = write(0, vec![long(20_000), long(30_000)]);
+    let restart = Record::Restart {
+        hard: Hard::default(),
+        base: &Base::default(),
+        entries: whole.entries(),
+        testimony: &[],
+    };
+    let more = write(2, vec![long(9_000)]);
+    journal
+        .write([Record::Write(&whole), restart, Record::Write(&more)])
+        .unwrap();
+    journal.sync().unwrap();
+    for record in [Record::Write(&whole), restart] {
+        let mut put = Vec::new();
+        oleaph_wal::Payload::put(&record, &mut put).unwrap();
+        assert!(put.len() < 500, "{} bytes", put.len());
+    }
+    drop(journal);
+    assert_eq!(
+        reopen(dir.path()).entries,
+        [long(20_000), long(30_000), long(9_000)]
+    );
+}
+
+#[test]
+fn a_record_is_packed_only_if_that_makes_it_shorter() {
+    let put = |bytes: Vec<u8>| {
+        let entry = Entry::new(Term::new(1), Payload::Command(bytes.into()));
+        let mut put = b"before".to_vec();
+        oleaph_wal::Payload::put(&Record::Write(&write(0, vec![entry])), &mut put).unwrap();
+        put.split_off(6)
+    };
+    assert_eq!(put(vec![7; 3]).first(), Some(&super::WRITES), "short");
+    assert_eq!(put(vec![7; 300]).first(), Some(&super::PACKED));
+    let mut state = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    });
+    let noise: Vec<u8> = noise.take(300).collect();
+    let kept = put(noise.clone());
+    assert_eq!(kept.first(), Some(&super::WRITES));
+    assert!(kept.ends_with(&noise), "nothing is lost");
+}
+
+#[test]
+fn a_long_restart_is_packed_a_stretch_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, mut recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+    let entry = |byte| {
+        let command = vec![byte; super::STRETCH.div_ceil(3)];
+        Entry::new(Term::new(1), Payload::Command(command.into()))
+    };
+    recovered.entries = (0..10).map(entry).collect();
+    let restart = Record::Restart {
+        hard: recovered.hard,
+        base: &recovered.base,
+        entries: &recovered.entries,
+        testimony: &[],
+    };
+    let mut put = Vec::new();
+    oleaph_wal::Payload::put(&restart, &mut put).unwrap();
+    assert!(put.capacity() < 3 * super::STRETCH, "{}", put.capacity());
+    let mut reader = oleaph_codec::Reader::new(&put[1..]);
+    let stretches = std::iter::from_fn(|| reader.bytes().ok()).count();
+    assert_eq!(stretches, 4, "three entries each, and the last");
+    journal.rewrite(&recovered).unwrap();
+    drop(journal);
+    let (_, again) = Journal::open(dir.path(), Options::default()).unwrap();
+    assert_eq!(again.entries, recovered.entries);
 }
 
 #[test]

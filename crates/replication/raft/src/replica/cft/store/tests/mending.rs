@@ -157,19 +157,24 @@ const MENDED: Notice = Notice::Mended {
     shard: ShardId::FIRST,
 };
 
-/// Changes a byte of `word` in the file in `dir` that holds it.
-fn damage(dir: &Path, word: &[u8]) {
+/// Where `word` is in `held`.
+fn word(held: &[u8], word: &[u8]) -> Option<usize> {
+    held.windows(word.len()).position(|bytes| bytes == word)
+}
+
+/// Changes a byte where `find` says in the first file in `dir` that it finds
+/// a place in.
+fn damage(dir: &Path, find: impl Fn(&[u8]) -> Option<usize>) {
     for file in fs::read_dir(dir).unwrap() {
         let path = file.unwrap().path();
         let mut held = fs::read(&path).unwrap();
-        let at = held.windows(word.len()).position(|bytes| bytes == word);
-        if let Some(at) = at {
+        if let Some(at) = find(&held) {
             held[at] ^= 1;
             fs::write(&path, held).unwrap();
             return;
         }
     }
-    panic!("no file in {} holds {word:?}", dir.display());
+    panic!("no file in {} holds it", dir.display());
 }
 
 /// Two of three nodes hold what was written. One of them comes back from
@@ -210,7 +215,9 @@ fn nothing_written_is_lost_as(seed: u64, lose: impl FnOnce(&Cluster)) {
 #[test]
 fn a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written() {
     nothing_written_is_lost_as(5, |cluster| {
-        damage(&cluster.home(2, ShardId::FIRST).join("log"), b"k1");
+        damage(&cluster.home(2, ShardId::FIRST).join("log"), |held| {
+            word(held, b"k1")
+        });
     });
 }
 
@@ -245,7 +252,9 @@ fn a_replica_whose_state_does_not_read_takes_it_from_the_others() {
         drop(follower);
         cluster.stop(2);
         let home = cluster.home(2, ShardId::FIRST);
-        damage(&home.join("snapshot"), b"k1");
+        damage(&home.join("snapshot"), |held| {
+            held.starts_with(b"OLRS").then_some(held.len() >> 1)
+        });
         cluster.start(2);
         assert!(home.join("damaged").is_dir(), "whoever looks finds it");
         let told = cluster.mended(2).await;

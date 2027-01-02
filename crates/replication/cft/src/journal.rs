@@ -16,6 +16,8 @@
 //! piece:   4 | bytes                          (the first of a record)
 //!          5 | bytes                          (one after it)
 //!          6 | bytes                          (its last)
+//! packed:  7 | stretch...                     (a record, in stretches)
+//! stretch: count u32 | bytes as oleaph_packed packs them
 //! ```
 //!
 //! A `writes` record is one [`Write`]: the log keeps its first `keep`
@@ -41,6 +43,10 @@
 //! A record longer than one of the write-ahead log goes in as `piece`s
 //! (see [`pieces`]).
 //!
+//! The entries of a write are mostly of a kind. So a record of more than a few
+//! goes in packed if that is shorter, and a long one a stretch at a time: a
+//! restart after many writes is never in memory as a whole but packed.
+//!
 //! A journal does no syncing of its own accord: [`Journal::write`] leaves
 //! records in the file and [`Journal::sync`] makes everything written so
 //! far durable with one `fdatasync`. On a signed log that is one
@@ -62,11 +68,13 @@ mod damage;
 pub use self::damage::recover_journal;
 mod pieces;
 
+use std::borrow::Cow;
 use std::io;
 use std::path::PathBuf;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
+use oleaph_packed::{pack, unpack};
 use oleaph_wal::{
     Damage, Error, Lsn, LsnRange, MAX_PAYLOAD_LEN, Options, Payload, Protection, RecoveryReport,
     Start, Tidy, Wal,
@@ -83,6 +91,14 @@ const HARD: u8 = 0;
 const WRITES: u8 = 1;
 const RESTART: u8 = 2;
 const WITNESS: u8 = 3;
+const PACKED: u8 = 7;
+
+/// The shortest record that may go in packed: fewer bytes hold little that
+/// repeats.
+const LEAST_PACKED: usize = 256;
+
+/// How much of a long record is packed at a time.
+const STRETCH: usize = 1 << 20;
 
 const NOBODY: u8 = 0;
 const VOTED: u8 = 1;
@@ -192,10 +208,14 @@ impl Record<'_> {
     const fn is_restart(&self) -> bool {
         matches!(self, Self::Restart { .. })
     }
-}
 
-impl Payload for Record<'_> {
-    fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    /// Appends it to `out` as it is, and has `passed` see `out` after each of
+    /// its entries.
+    fn encode(
+        &self,
+        out: &mut Vec<u8>,
+        passed: impl FnMut(&mut Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<()> {
         match *self {
             Self::Hard(hard) => {
                 out.push(HARD);
@@ -205,7 +225,7 @@ impl Payload for Record<'_> {
             Self::Write(write) => {
                 out.push(WRITES);
                 out.extend_from_slice(&write.keep().get().to_le_bytes());
-                Entry::encode_all(write.entries(), out)
+                Entry::encode_each(write.entries(), out, passed)
             }
             Self::Restart {
                 hard,
@@ -216,7 +236,7 @@ impl Payload for Record<'_> {
                 out.push(RESTART);
                 put_hard(out, hard);
                 base.encode(out)?;
-                Entry::encode_all(entries, out)?;
+                Entry::encode_each(entries, out, passed)?;
                 let count = u32::try_from(testimony.len()).map_err(io::Error::other)?;
                 out.extend_from_slice(&count.to_le_bytes());
                 testimony.iter().try_for_each(|record| record.encode(out))
@@ -227,6 +247,81 @@ impl Payload for Record<'_> {
             }
         }
     }
+}
+
+/// Appends the record packed, if it is long and that makes it shorter.
+impl Payload for Record<'_> {
+    fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let mut stretches = Stretches::from(out.len());
+        self.encode(out, |out| stretches.passed(out))?;
+        stretches.end(out)
+    }
+}
+
+/// How much of a record at the end of a buffer is packed.
+struct Stretches {
+    /// Where the record starts.
+    start: usize,
+    /// Up to where it is packed.
+    packed: usize,
+}
+
+impl Stretches {
+    /// Nothing of the record that starts at `start`.
+    const fn from(start: usize) -> Self {
+        Self {
+            start,
+            packed: start,
+        }
+    }
+
+    /// Packs what `out` ends with, once it is a whole stretch.
+    fn passed(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        if out.len().saturating_sub(self.packed) < STRETCH {
+            return Ok(());
+        }
+        let packed = pack(out.get(self.packed..).unwrap_or_default());
+        self.put(out, &packed)
+    }
+
+    /// Packs what is left at the end of `out`, which ends the record: but not
+    /// a whole record that is short, or no shorter packed.
+    fn end(mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        let rest = out.get(self.packed..).unwrap_or_default();
+        let whole = self.packed == self.start;
+        if whole && rest.len() < LEAST_PACKED {
+            return Ok(());
+        }
+        let packed = pack(rest);
+        if !whole || packed.len().saturating_add(size_of::<u32>()) < rest.len() {
+            self.put(out, &packed)?;
+        }
+        Ok(())
+    }
+
+    /// Puts `packed` in place of what it packs, the end of `out`.
+    fn put(&mut self, out: &mut Vec<u8>, packed: &[u8]) -> io::Result<()> {
+        out.truncate(self.packed);
+        if self.packed == self.start {
+            out.push(PACKED);
+        }
+        put_bytes(out, packed)?;
+        self.packed = out.len();
+        Ok(())
+    }
+}
+
+/// The record that `payload` holds, packed or not.
+fn unpacked(payload: Cow<'_, [u8]>) -> Result<Cow<'_, [u8]>, DecodeError> {
+    let Some((&PACKED, packed)) = payload.split_first() else {
+        return Ok(payload);
+    };
+    let mut reader = Reader::new(packed);
+    let mut record = Vec::new();
+    while reader.remaining() > 0 {
+        record.extend_from_slice(&unpack(reader.bytes()?, usize::MAX)?);
+    }
+    Ok(Cow::Owned(record))
 }
 
 /// A replica's term, vote and log on disk.
@@ -303,6 +398,10 @@ impl Journal {
         records: impl IntoIterator<Item = Record<'a>>,
     ) -> Result<(), JournalError> {
         let records: Vec<Record<'_>> = records.into_iter().collect();
+        if records.iter().any(Record::is_restart) {
+            // What it stands for goes once it is synced.
+            self.wal.part()?;
+        }
         let written = match self.wal.write_batch(records.iter().copied()) {
             // Nothing of the batch is written yet.
             Err(Error::PayloadTooLarge { .. }) => return self.write_in_pieces(&records),
@@ -391,6 +490,22 @@ impl Journal {
         Ok(self.wal.tidy()?)
     }
 
+    /// Gives back the disk space it holds for records to come, when there
+    /// were none for a while: see [`Wal::rest`].
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Wal`] when a file cannot be renamed or cut.
+    pub fn rest(&mut self) -> Result<(), JournalError> {
+        Ok(self.wal.rest()?)
+    }
+
+    /// Whether it holds disk space that [`Journal::rest`] gives back.
+    #[must_use]
+    pub const fn room(&self) -> Tidy {
+        self.wal.room()
+    }
+
     /// Whether records it deleted are left to remove: see [`Wal::tidy`].
     #[must_use]
     pub fn tidiness(&self) -> Tidy {
@@ -471,8 +586,12 @@ impl Replay {
                 lsn,
                 reason: DecodeError::Invalid,
             }),
-            Read::Whole(record) if headless && record.first() != Some(&RESTART) => Ok(()),
             Read::Whole(record) => {
+                let record =
+                    unpacked(record).map_err(|reason| JournalError::Record { lsn, reason })?;
+                if headless && record.first() != Some(&RESTART) {
+                    return Ok(());
+                }
                 self.reach = Reach::Whole;
                 self.recovered.take(lsn, &record)
             }

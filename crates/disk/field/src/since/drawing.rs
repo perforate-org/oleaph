@@ -281,7 +281,7 @@ mod tests {
     fn page() -> Page {
         let keys: Vec<[u8; 1]> = (0..128).step_by(2).map(|at| [at]).collect();
         let leaves: Vec<Leaf<'_>> = keys.iter().map(|key| (&key[..], &key[..])).collect();
-        let (bytes, _) = encode(&leaves, NAMING).unwrap();
+        let (bytes, ..) = encode(&leaves, NAMING).unwrap();
         Page::decode(bytes, 0, NAMING).unwrap()
     }
 

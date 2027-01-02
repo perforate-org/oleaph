@@ -548,15 +548,21 @@ fn a_name_that_shows_plots_a_field_lacks_opens_nothing() {
 fn a_damaged_long_content_is_not_given() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = State::new(dir.path(), Bounds::ALL);
-    let long = |key: u8| (vec![key], Some(vec![key; 600]));
+    // None of them packs.
+    let content = |key: u8| {
+        let digests = (0..19).map(|at| *Digest::of(&[key, at]).as_bytes());
+        digests.collect::<Vec<_>>().concat()
+    };
+    let long = |key: u8| (vec![key], Some(content(key)));
     state.write((0..5).map(long).collect());
     let _merged = state.merge(0..0, BTreeMap::new());
     assert_eq!(held(&state.fields), state.model);
     let path = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
     let path = path.unwrap().path();
     let mut bytes = std::fs::read(&path).unwrap();
-    let at = bytes.windows(600).position(|run| run == [3; 600]).unwrap();
-    bytes[at + 599] = 4;
+    let third = content(3);
+    let at = bytes.windows(third.len()).position(|run| run == third);
+    bytes[at.unwrap() + 599] ^= 1;
     std::fs::write(&path, bytes).unwrap();
     let spoilt = || oleaph_wal::loss::is_spoilt(dir.path()).unwrap();
     assert!(!spoilt(), "nobody read it");
@@ -567,7 +573,7 @@ fn a_damaged_long_content_is_not_given() {
     );
     assert!(spoilt(), "who opens it next is told");
     assert!(state.fields.get(&[3]).is_err());
-    assert_eq!(state.fields.get(&[2]).unwrap(), Some(vec![2; 600]));
+    assert_eq!(state.fields.get(&[2]).unwrap(), Some(content(2)));
     assert_eq!(
         state.fields.digests(Bound::Unbounded).count(),
         5,

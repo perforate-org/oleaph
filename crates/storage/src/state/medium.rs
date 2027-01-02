@@ -392,16 +392,12 @@ impl Weigh for Versions {
     }
 }
 
-/// The longest value packed beside others: one that long is copied with
-/// up to fifteen others as the leaf they share is.
-const PACKED: usize = 128;
-
 /// The history of a key written once, as far as reads go back, packs to
 /// the version that wrote it, `u64` little-endian, and the value.
 impl Pack for Versions {
     fn pack(&self) -> Option<Parts<'_>> {
         let (version, value) = self.lone()?;
-        (value.len() <= PACKED).then(|| (version.get().to_le_bytes(), value))
+        Some((version.get().to_le_bytes(), value))
     }
 
     fn unpack((version, value): Parts<'_>) -> Self {
@@ -964,7 +960,7 @@ impl<T> Sure for Result<T, Infallible> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PACKED, Pack as _, Versions, Weigh as _};
+    use super::{Pack as _, Versions, Weigh as _};
     use crate::Version;
 
     /// The history of a key that wrote each of `values`, one version each.
@@ -978,25 +974,19 @@ mod tests {
     }
 
     #[test]
-    fn a_small_value_written_once_packs_and_reads_back_the_same() {
-        for len in [0, 1, PACKED] {
+    fn a_value_written_once_packs_and_reads_back_the_same() {
+        for len in [0, 1, 5_000] {
             let whole = history(&[Some(len)]);
-            let parts = whole.pack().expect("a small value");
+            let parts = whole.pack().expect("one value");
             assert_eq!(Versions::unpack(parts), whole);
             assert_eq!(Versions::weight_of(parts, b"key"), whole.weight(b"key"));
         }
     }
 
     #[test]
-    fn a_longer_history_and_a_longer_value_stay_apart() {
-        let apart: [&[Option<usize>]; 5] = [
-            &[],
-            &[None],
-            &[Some(PACKED + 1)],
-            &[Some(1), Some(1)],
-            &[Some(1), None],
-        ];
-        for values in apart {
+    fn a_longer_history_stays_as_it_is() {
+        let whole: [&[Option<usize>]; 4] = [&[], &[None], &[Some(1), Some(1)], &[Some(1), None]];
+        for values in whole {
             assert_eq!(history(values).pack(), None, "{values:?}");
         }
     }

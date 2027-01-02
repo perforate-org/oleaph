@@ -134,16 +134,31 @@ impl Entry {
     ///
     /// Those of [`Entry::encode`], and when they are more than `u32::MAX`.
     pub(crate) fn encode_all(entries: &[Self], out: &mut Vec<u8>) -> io::Result<()> {
-        let count = u32::try_from(entries.len()).map_err(|_| too_long(entries.len()))?;
         out.reserve(
             entries
                 .iter()
                 .map(Self::weight)
                 .fold(4, usize::saturating_add),
         );
+        Self::encode_each(entries, out, |_| Ok(()))
+    }
+
+    /// Appends `entries` as [`Entry::encode_all`] does, and has `passed` see
+    /// what `out` holds after each, whose end it may put another way.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Entry::encode_all`], and of `passed`.
+    pub(crate) fn encode_each(
+        entries: &[Self],
+        out: &mut Vec<u8>,
+        mut passed: impl FnMut(&mut Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let count = u32::try_from(entries.len()).map_err(|_| too_long(entries.len()))?;
         out.extend_from_slice(&count.to_le_bytes());
         for entry in entries {
             entry.encode(out)?;
+            passed(out)?;
         }
         Ok(())
     }

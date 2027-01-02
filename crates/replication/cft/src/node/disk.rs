@@ -169,6 +169,12 @@ impl Queue {
         oleaph_idle::next(&self.jobs).map_err(|_| RecvTimeoutError::Disconnected)
     }
 
+    /// The next job, if one comes within `wait`.
+    fn recv_within(&self, wait: Duration) -> Result<Job, RecvTimeoutError> {
+        oleaph_idle::tidy();
+        self.jobs.recv_timeout(wait)
+    }
+
     fn try_iter(&self) -> mpsc::TryIter<'_, Job> {
         self.jobs.try_iter()
     }
@@ -554,6 +560,11 @@ pub(super) fn sync(
     served
 }
 
+/// How long nothing is written before the journal gives back the disk space
+/// it holds for records to come: a shard that rests would else take as much
+/// as one that is written to all the time.
+const IDLE: Duration = Duration::from_secs(10);
+
 /// How long the disk's thread keeps looking for a job before it sleeps,
 /// while jobs come one at a time.
 ///
@@ -644,7 +655,11 @@ fn serve(journal: &mut Journal, queue: &Queue, told: &dyn Told) -> Result<(), Jo
                 Ok(first) => Ok(first),
                 Err(TryRecvError::Empty) => {
                     journal.settle()?;
-                    queue.recv()
+                    if journal.room() == Tidy::Untidy {
+                        queue.recv_within(IDLE)
+                    } else {
+                        queue.recv()
+                    }
                 }
                 Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
             },
@@ -655,6 +670,8 @@ fn serve(journal: &mut Journal, queue: &Queue, told: &dyn Told) -> Result<(), Jo
                 if let Some((id, _)) = owed.take() {
                     journal.sync()?;
                     told.synced(id);
+                } else {
+                    journal.rest()?;
                 }
                 continue;
             }

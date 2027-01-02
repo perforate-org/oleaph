@@ -440,6 +440,17 @@ impl Appender {
         })
     }
 
+    /// How many bytes the file holds past those it wrote, if they are more
+    /// than the zeros that go ahead of a write.
+    pub(crate) const fn room(&self) -> u64 {
+        let past = self.stale.saturating_sub(self.at);
+        if past > AHEAD.saturating_mul(2) {
+            past
+        } else {
+            0
+        }
+    }
+
     /// How long the file is.
     pub(crate) fn len(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())

@@ -1388,6 +1388,7 @@ impl Member {
         // Starting is looking at all that waits: it names what lacks.
         let step = self.core.handle(Event::Start);
         self.journal.keep(&self.core, &step)?;
+        self.journal.beat()?;
         self.asked.beat();
         for name in self.waits.to_ask(&self.core, step.wanted()) {
             self.overdue.note(Lack::Named(name), None);

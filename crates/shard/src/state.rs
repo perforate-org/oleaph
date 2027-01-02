@@ -1822,8 +1822,8 @@ impl<M: Keys> ShardStateOn<M> {
     /// # Errors
     ///
     /// Those of [`Self::assemble`].
-    pub fn assemble_kept<'c>(
-        chunks: impl IntoIterator<Item = &'c [u8]>,
+    pub fn assemble_kept(
+        chunks: impl IntoIterator<Item = impl AsRef<[u8]>>,
     ) -> Result<Self, DecodeError>
     where
         M: Medium<Error = Infallible> + Default,
@@ -1832,8 +1832,8 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// The state of `chunks`, its graph checked as `checking` says.
-    fn assembled<'c>(
-        chunks: impl IntoIterator<Item = &'c [u8]>,
+    fn assembled(
+        chunks: impl IntoIterator<Item = impl AsRef<[u8]>>,
         checking: Checking,
     ) -> Result<Self, DecodeError>
     where
@@ -1841,10 +1841,10 @@ impl<M: Keys> ShardStateOn<M> {
     {
         let mut chunks = chunks.into_iter();
         let head = chunks.next().ok_or(DecodeError::Truncated)?;
-        let mut state = Self::reopen(&mut Reader::new(head), M::default())?;
+        let mut state = Self::reopen(&mut Reader::new(head.as_ref()), M::default())?;
         let mut last = None;
         for chunk in chunks {
-            last = Some(state.take(chunk, last.as_ref(), checking).sure()?);
+            last = Some(state.take(chunk.as_ref(), last.as_ref(), checking).sure()?);
         }
         if state.graph.is_assembling() {
             return Err(DecodeError::Truncated);

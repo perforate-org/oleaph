@@ -383,8 +383,7 @@ fn a_damaged_page_is_told() {
     drop(pages);
     let overlay = dir.path().join("1.overlay");
     let mut bytes = std::fs::read(&overlay).unwrap();
-    let last = bytes.len() - 1;
-    bytes[last] ^= 1;
+    bytes[4] ^= 1;
     std::fs::write(&overlay, bytes).unwrap();
     let reopened = Pages::open(dir.path()).unwrap();
     assert!(
@@ -728,7 +727,7 @@ fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
     assert!(!spoilt(), "it reads");
     let overlay = dir.path().join("1.overlay");
     let mut bytes = std::fs::read(&overlay).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
+    bytes[4] ^= 1;
     std::fs::write(&overlay, bytes).unwrap();
     let reopened = Pages::open(dir.path()).unwrap();
     assert!(!spoilt(), "nobody read the page");

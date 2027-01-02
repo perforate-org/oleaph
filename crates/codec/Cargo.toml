@@ -20,6 +20,7 @@ vstd = { workspace = true, optional = true }
 proptest.workspace = true
 
 [features]
+# Bytes packed with LZ4, for those who keep or send many.
 # For Verus only (verus/check.sh): the library its proofs use. An ordinary
 # build erases the proofs and needs only `verus_builtin_macros`.
 verify = ["dep:vstd"]

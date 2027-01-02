@@ -2,11 +2,13 @@
 //! state.
 //!
 //! ```text
-//! state = (length u32 chunk)* 0 u32
-//!         a shard's state as `oleaph_shard::ShardState::chunks_after` cuts it
+//! state = (length u32 packed)* 0 u32
+//! packed: a chunk of a shard's state as `oleaph_shard::ShardState::chunks_after`
+//!         cuts it, packed as `oleaph_packed` says
 //! ```
 
 use std::io::{self, Write};
+use std::iter;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_levels::Release;
@@ -40,8 +42,37 @@ pub(crate) fn cut<M: Keys>(
     chunks.map(|chunk| chunk.map(|(bytes, _)| bytes))
 }
 
-/// Encodes a shard's state in its chunks, as [`cut`] cuts it, and returns
-/// how long each is.
+/// How many bytes a chunk takes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Extent {
+    packed: u64,
+    plain: u64,
+}
+
+impl Extent {
+    /// Written.
+    pub(crate) const fn packed(self) -> u64 {
+        self.packed
+    }
+
+    /// As it was cut.
+    pub(crate) const fn plain(self) -> u64 {
+        self.plain
+    }
+}
+
+/// A length as one in a file.
+pub(crate) fn length(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// The chunk that `packed` holds, which a checksum covers.
+pub(crate) fn unpack(packed: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    oleaph_packed::unpack(packed, usize::MAX)
+}
+
+/// Encodes a shard's state in its chunks, as [`cut`] cuts it, each packed,
+/// and returns what each takes.
 ///
 /// # Errors
 ///
@@ -49,33 +80,37 @@ pub(crate) fn cut<M: Keys>(
 pub(crate) fn put_state<C: AsRef<[u8]>>(
     out: &mut (impl Write + ?Sized),
     chunks: impl IntoIterator<Item = io::Result<C>>,
-) -> io::Result<Vec<usize>> {
-    let mut lens = Vec::new();
+) -> io::Result<Vec<Extent>> {
+    let mut taken = Vec::new();
     for chunk in chunks {
         let chunk = chunk?;
         let chunk = chunk.as_ref();
         if chunk.is_empty() {
             return Err(io::Error::other("an empty chunk of a state"));
         }
-        put_bytes(out, chunk)?;
-        lens.push(chunk.len());
+        let packed = oleaph_packed::pack_close(chunk);
+        put_bytes(out, &packed)?;
+        taken.push(Extent {
+            packed: length(packed.len()),
+            plain: length(chunk.len()),
+        });
     }
     put_bytes(out, &[])?;
-    Ok(lens)
+    Ok(taken)
 }
 
-/// Decodes what [`put_state`] wrote, which a checksum covers.
+/// Decodes what [`put_state`] wrote, which a checksum covers. It holds one
+/// chunk unpacked at a time.
 pub(crate) fn state(reader: &mut Reader<'_>) -> Result<ShardState, DecodeError> {
-    ShardState::assemble_kept(state_chunks(reader)?)
-}
-
-/// The chunks [`put_state`] wrote, each as it was cut.
-pub(crate) fn state_chunks<'a>(reader: &mut Reader<'a>) -> Result<Vec<&'a [u8]>, DecodeError> {
-    let mut chunks = Vec::new();
-    loop {
-        match reader.bytes()? {
-            [] => return Ok(chunks),
-            chunk => chunks.push(chunk),
+    let mut damage = None;
+    let chunks = iter::from_fn(|| match reader.bytes() {
+        Ok([]) => None,
+        Ok(packed) => unpack(packed).map_err(|error| damage = Some(error)).ok(),
+        Err(error) => {
+            damage = Some(error);
+            None
         }
-    }
+    });
+    let state = ShardState::assemble_kept(chunks);
+    damage.map_or(state, Err)
 }

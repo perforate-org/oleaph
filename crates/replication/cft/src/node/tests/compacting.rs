@@ -120,6 +120,33 @@ fn what_is_applied_while_an_image_is_taken_counts_for_the_next() {
 }
 
 #[test]
+fn a_replica_rests_once_nothing_came_for_long_enough() {
+    let at = Time::from_millis;
+    let rest = Duration::from_millis(100);
+    let mib = 1_u64 << 20;
+    let mut backlog = Backlog::new(Compaction::never().at_rest(rest));
+    backlog.applied(&vec![0; (1 << 20) - 1]);
+    backlog.spent(at(5), at(10));
+    assert!(!backlog.rests(at(1_000), 0), "little");
+    backlog.applied(&[0; 1]);
+    backlog.spent(at(1_000), at(1_010));
+    assert!(!backlog.rests(at(1_109), 0), "it came just now");
+    assert!(backlog.rests(at(1_110), mib << 3));
+    assert!(!backlog.rests(at(1_110), (mib << 3) + 1), "a large state");
+    backlog.restored();
+    assert!(!backlog.rests(at(2_000), 0), "nothing is left");
+
+    // One that starts again rests since then.
+    let mut again = Backlog::new(Compaction::never().at_rest(rest));
+    again.applied(&vec![0; 1 << 20]);
+    assert!(!again.rests(at(7_000), 0));
+    assert!(again.rests(at(7_100), 0));
+    let mut never = Backlog::new(Compaction::never());
+    never.applied(&vec![0; 1 << 20]);
+    assert!(!never.rests(at(0), 0) && !never.rests(at(u64::MAX), 0));
+}
+
+#[test]
 fn a_replica_takes_images_as_its_commands_catch_up_with_its_state() {
     // Each command takes 2 bytes, and 14 in the image.
     let images = |compaction| {

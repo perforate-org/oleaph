@@ -17,6 +17,10 @@ pub(super) const FETCHES: u64 = 2_000;
 /// replica writes at most this many times what it is told.
 const PARTS: u64 = 8;
 
+/// The fewest bytes of commands a replica at rest takes an image for: fewer
+/// take little room where they are.
+const LITTLE: u64 = 1 << 20;
+
 /// A replica's [`Compaction`], and what came since its last image.
 #[derive(Debug, Clone)]
 pub(super) struct Backlog {
@@ -28,6 +32,8 @@ pub(super) struct Backlog {
     /// Until when another replica is taken to fetch its image, which asked
     /// for chunks of it last.
     waits: Option<Time>,
+    /// When it applied the last, or was first asked how long it rests.
+    last: Option<Time>,
 }
 
 /// Commands a replica applied.
@@ -66,6 +72,7 @@ impl Backlog {
             since: Commands::NONE,
             beyond: Commands::NONE,
             waits: None,
+            last: None,
         }
     }
 
@@ -81,6 +88,15 @@ impl Backlog {
         let spent = now.since(since);
         self.since = self.since.took(spent);
         self.beyond = self.beyond.took(spent);
+        self.last = Some(now);
+    }
+
+    /// Whether it applied nothing for long enough at `now` to take an image
+    /// for the commands since the last, of `size` bytes.
+    pub(super) fn rests(&mut self, now: Time, size: u64) -> bool {
+        let last = *self.last.get_or_insert(now);
+        self.compaction
+            .rested(now.since(last), (self.since.logged, size))
     }
 
     /// It began to take an image of every command it applied, and applies
@@ -234,6 +250,9 @@ pub struct Compaction {
     /// The longest it may have taken to apply them, in milliseconds, if
     /// that is bounded.
     longest: Option<u64>,
+    /// How long it applies none until what little there is does, in
+    /// milliseconds, if it ever does.
+    rest: Option<u64>,
 }
 
 /// What else a [`Compaction`] waits for, past its entries.
@@ -256,6 +275,7 @@ impl Compaction {
             growth: Growth::Entries,
             limit: None,
             longest: None,
+            rest: None,
         }
     }
 
@@ -271,6 +291,7 @@ impl Compaction {
             growth: Growth::State { most },
             limit: None,
             longest: None,
+            rest: None,
         }
     }
 
@@ -300,6 +321,16 @@ impl Compaction {
     #[must_use]
     pub fn applied_in(mut self, longest: Duration) -> Self {
         self.longest = Some(u64::try_from(longest.as_millis()).unwrap_or(u64::MAX));
+        self
+    }
+
+    /// The same, but also once it applied no command for `rest`: the commands
+    /// since the last snapshot are in memory and on the disk beside the state
+    /// that holds them already, for as long as no more come. They still have to
+    /// come to a mebibyte, and to an eighth of the bytes of the last image.
+    #[must_use]
+    pub fn at_rest(mut self, rest: Duration) -> Self {
+        self.rest = Some(u64::try_from(rest.as_millis()).unwrap_or(u64::MAX));
         self
     }
 
@@ -345,6 +376,17 @@ impl Compaction {
     const fn overlong(self, spent: u64, (logged, imaged): (u64, u64)) -> bool {
         match self.longest {
             Some(longest) => spent >= longest && logged.saturating_mul(PARTS) >= imaged,
+            None => false,
+        }
+    }
+
+    /// Whether commands of `logged` bytes since the last image, which took
+    /// `imaged` bytes, do for the next once none came for `rested` milliseconds.
+    const fn rested(self, rested: u64, (logged, imaged): (u64, u64)) -> bool {
+        match self.rest {
+            Some(rest) => {
+                rested >= rest && logged >= LITTLE && logged.saturating_mul(PARTS) >= imaged
+            }
             None => false,
         }
     }

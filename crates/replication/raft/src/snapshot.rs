@@ -27,7 +27,7 @@ use oleaph_wal::At as _;
 use oleaph_wal::disk::{self, Draft};
 
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::snapshot::codec::{Meta, put_state, state};
+use crate::snapshot::codec::{Meta, length, put_state, state};
 
 pub(crate) mod codec;
 
@@ -51,10 +51,7 @@ const PART: NonZeroU64 = match NonZeroU64::new(4 << 20) {
 pub(crate) enum Pieces {
     /// The file that stores it, each chunk a range of its bytes, with where it
     /// ends. The file stays, open, once a newer snapshot takes its place.
-    Stored {
-        file: File,
-        at: Vec<(Mark, Range<u64>)>,
-    },
+    Stored { file: File, at: Vec<(Mark, Stored)> },
     /// A checkpoint of pages, each chunk cut when it is asked for.
     Checkpoint(Box<ShardCheckpoint>),
 }
@@ -68,7 +65,7 @@ impl Pieces {
     pub(crate) fn size(&self) -> io::Result<u64> {
         match self {
             Self::Stored { at, .. } => {
-                let sizes = at.iter().map(|(_, range)| length(range));
+                let sizes = at.iter().map(|(_, stored)| stored.plain);
                 Ok(sizes.fold(0, u64::saturating_add))
             }
             Self::Checkpoint(checkpoint) => {
@@ -97,11 +94,13 @@ impl Pieces {
         };
         let next = at.partition_point(|(end, _)| Some(end) <= after);
         let within = |(end, _): &&(Mark, _)| until.is_none_or(|until| end <= until);
-        let Some((end, range)) = at.get(next).filter(within) else {
+        let Some((end, stored)) = at.get(next).filter(within) else {
             return Ok(None);
         };
-        let mut bytes = vec![0; usize::try_from(length(range)).map_err(io::Error::other)?];
-        file.read_exact_at(&mut bytes, range.start)?;
+        let len = stored.at.end.saturating_sub(stored.at.start);
+        let mut packed = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+        file.read_exact_at(&mut packed, stored.at.start)?;
+        let bytes = codec::unpack(&packed).map_err(io::Error::other)?;
         Ok(Some((bytes, end.clone())))
     }
 
@@ -119,9 +118,13 @@ impl Pieces {
     }
 }
 
-/// How many bytes `range` holds.
-const fn length(range: &Range<u64>) -> u64 {
-    range.end.saturating_sub(range.start)
+/// A chunk as a file stores it.
+#[derive(Debug, Clone)]
+pub(crate) struct Stored {
+    /// Where it lies, packed.
+    at: Range<u64>,
+    /// How many bytes it has.
+    plain: u64,
 }
 
 /// An encoded snapshot, as it is stored and sent to other replicas.
@@ -185,25 +188,23 @@ fn encoded<W: io::Write, C: AsRef<[u8]>>(
     out: W,
     meta: &[u8],
     chunks: impl IntoIterator<Item = io::Result<C>>,
-) -> io::Result<(W, Vec<Range<u64>>)> {
-    let mut lens = Vec::new();
+) -> io::Result<(W, Vec<Stored>)> {
+    let mut taken = Vec::new();
     let out = FORMAT.write(out, |out| {
         out.write_all(meta)?;
-        lens = put_state(out, chunks)?;
+        taken = put_state(out, chunks)?;
         Ok(())
     })?;
-    let mut end = offset(Format::HEADER_LEN.saturating_add(meta.len()));
-    let at = lens.into_iter().map(|len| {
+    let mut end = length(Format::HEADER_LEN.saturating_add(meta.len()));
+    let at = taken.into_iter().map(|taken| {
         let start = end.saturating_add(4);
-        end = start.saturating_add(offset(len));
-        start..end
+        end = start.saturating_add(taken.packed());
+        Stored {
+            at: start..end,
+            plain: taken.plain(),
+        }
     });
     Ok((out, at.collect()))
-}
-
-/// A length as an offset in a file.
-fn offset(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 fn decode<T: Meta>(release: Release, framed: &[u8]) -> Result<(T, ShardState), DecodeError> {
@@ -219,7 +220,7 @@ fn decode<T: Meta>(release: Release, framed: &[u8]) -> Result<(T, ShardState), D
 #[derive(Debug)]
 pub(crate) struct Drafted {
     draft: Draft,
-    at: Vec<(Mark, Range<u64>)>,
+    at: Vec<(Mark, Stored)>,
 }
 
 /// The directory that holds a replica's snapshot.

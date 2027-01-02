@@ -222,7 +222,7 @@ impl Strip {
     }
 
     /// About how many bytes its plots from that of `first` to that of `last`
-    /// take in the file.
+    /// take, as they are before they are packed.
     pub(crate) fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
         let of = |plot: usize| self.shown().start.saturating_add(plot);
         let from = of(self.plot(first).unwrap_or_default());
@@ -230,7 +230,7 @@ impl Strip {
         to.map_or(0, |to| self.field.extent(from..=to))
     }
 
-    /// About how many bytes its plots take in the file.
+    /// About how many bytes its plots take, as they are before they are packed.
     pub(crate) fn size(&self) -> u64 {
         let shown = self.shown();
         let last = shown.end.checked_sub(1).filter(|last| shown.start <= *last);
