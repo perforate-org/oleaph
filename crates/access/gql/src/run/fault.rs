@@ -280,10 +280,12 @@ impl Fault {
         if let Self::Value(why) = &self {
             return Ok(Failed::from(why));
         }
-        let why = match &self {
-            Self::Domain(_, None) => ExprEvaluationError::NullInDomain,
-            Self::Domain(_, Some(_)) => ExprEvaluationError::OutsideDomain,
-            _ => return Err(self),
+        let Self::Domain(_, value) = &self else {
+            return Err(self);
+        };
+        let why = match value {
+            None => ExprEvaluationError::NullInDomain,
+            Some(_) => ExprEvaluationError::OutsideDomain,
         };
         Ok(Failed::new(why.state(), self.to_string()))
     }
