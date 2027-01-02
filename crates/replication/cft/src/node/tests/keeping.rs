@@ -290,6 +290,8 @@ fn allowed(paced: &Paced) -> Option<u64> {
     paced.handle(1).allowed().map(std::num::NonZeroU64::get)
 }
 
+//= docs/cluster.md#when-disks-are-slower-than-writes
+//# once the disks of most of its replicas are behind with that, its leader takes writes more slowly.
 #[test]
 fn a_leader_slows_down_while_a_quorum_is_behind() {
     let mut paced = led();
