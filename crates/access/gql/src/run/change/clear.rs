@@ -6,7 +6,7 @@ use lara_graph::NodeLabel;
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use super::adapt::Part;
-use super::{Doomed, know};
+use super::{Doomed, Triggers, know};
 use crate::catalog::Catalog;
 use crate::catalog::table::rows::Discarded;
 use crate::catalog::table::{Orphan, Rows};
@@ -138,9 +138,8 @@ pub async fn clear<G: Graph>(
             let others = vertices.iter().filter(|vertex| !lost.contains(vertex));
             let others: Vec<_> = others.copied().collect();
             know(&mut known, others.iter().copied().map(Owner::Node)).await?;
-            Doomed::these(lost, BTreeSet::new())
-                .delete(&mut known)
-                .await?;
+            let lost = Doomed::these(lost, BTreeSet::new());
+            let _none = lost.delete(&mut known, Triggers::Rest).await?;
             for vertex in others {
                 let labels = known.facts().labels(vertex).unwrap_or_default();
                 if labels.iter().any(|label| gone.contains(label)) {
@@ -154,9 +153,8 @@ pub async fn clear<G: Graph>(
             let ends = ends.iter().copied().collect();
             let edges = known.facts().between(graph, &ends).await?;
             let (edges, _lease) = edges.all();
-            Doomed::these(BTreeSet::new(), edges.collect())
-                .delete(&mut known)
-                .await?;
+            let lost = Doomed::these(BTreeSet::new(), edges.collect());
+            let _none = lost.delete(&mut known, Triggers::Rest).await?;
         }
     }
     Ok(known.facts().changes(&Reckoner::default())?)

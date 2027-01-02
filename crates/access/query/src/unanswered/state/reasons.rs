@@ -1,6 +1,6 @@
 //! Which state each reason is.
 
-use super::State;
+use super::{Letters, State};
 use crate::{Bounding, Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 use leaph_gql::value::vector::VectorError;
 use leaph_gql_eval::aggregate::AggregateError;
@@ -9,7 +9,7 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
 use leaph_gql_eval::wrong::{Misreading, Undefined, Unknown};
 use leaph_gql_planner::PlannerError;
-use leaph_sql::{Miswindow, SqlError};
+use leaph_sql::{Misroutine, Mistrigger, Miswindow, SqlError};
 use oleaph_client::Error as Failure;
 use oleaph_gql::{
     Missed, NotStored, Refused, Target, Undeclared, Unfit, Unindexed, Untimed, Untold, Why,
@@ -158,6 +158,10 @@ impl From<&SqlError> for State {
             }
             | SqlError::Grouping => Self::Ungrouped,
             SqlError::Misapplied { .. } | SqlError::NoOperator { .. } => Self::UndefinedFunction,
+            SqlError::Overloaded { .. } => Self::AmbiguousFunction,
+            SqlError::NoParameter { .. } => Self::NoParameter,
+            SqlError::Routine { why, .. } => Self::from(why),
+            SqlError::Trigger { why, .. } => Self::from(why),
             SqlError::Mistyped { .. }
             | SqlError::Unmatched { .. }
             | SqlError::Misassigned { .. }
@@ -190,6 +194,42 @@ impl From<&SqlError> for State {
     clippy::wildcard_enum_match_arm,
     reason = "these reasons grow, and one that has no state of its own has a general one"
 )]
+impl From<&Misroutine> for State {
+    fn from(why: &Misroutine) -> Self {
+        match why {
+            Misroutine::Twice | Misroutine::NoVariable(_) | Misroutine::Redeclared(_) => {
+                Self::Syntax
+            }
+            Misroutine::Constant(_) => Self::Constant,
+            Misroutine::Unset(_) => Self::NoValue,
+            Misroutine::Language(_) => Self::NoSetting,
+            Misroutine::Defaulted { .. } => Self::Mistyped,
+            _ => Self::InvalidFunction,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
+impl From<&Mistrigger> for State {
+    fn from(why: &Mistrigger) -> Self {
+        match why {
+            Mistrigger::Twice => Self::Syntax,
+            Mistrigger::Called => Self::Unsupported,
+            Mistrigger::OnView(_) => Self::WrongObject,
+            Mistrigger::Query | Mistrigger::Takes => Self::InvalidFunction,
+            Mistrigger::NoField { .. } => Self::UndefinedColumn,
+            _ => Self::InvalidObject,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
 impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
@@ -213,14 +253,27 @@ impl From<&Undeclared> for State {
             | Undeclared::Typed(..)
             | Undeclared::Confined(_)
             | Undeclared::Housing(..)
+            | Undeclared::Speaking(_)
+            | Undeclared::Calling(_)
+            | Undeclared::Firing(..)
             | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
-            Undeclared::KeyExists(_) | Undeclared::TypeExists(_) | Undeclared::LabelExists(_) => {
-                Self::DuplicateObject
-            }
+            Undeclared::KeyExists(_)
+            | Undeclared::TypeExists(_)
+            | Undeclared::LabelExists(_)
+            | Undeclared::TriggerExists(..) => Self::DuplicateObject,
+            Undeclared::FunctionExists(_) => Self::DuplicateFunction,
+            Undeclared::NoFunction(_) | Undeclared::Uncallable(_) => Self::UndefinedFunction,
+            Undeclared::Several(_) => Self::AmbiguousFunction,
+            Undeclared::Returning(_)
+            | Undeclared::Reforming(_)
+            | Undeclared::Taking(..)
+            | Undeclared::Omitting(_) => Self::InvalidFunction,
             Undeclared::NoLabel(_) => Self::BadSetting,
-            Undeclared::NoType(_) | Undeclared::NoKey(_) => Self::NoSetting,
+            Undeclared::NoType(_) | Undeclared::NoKey(_) | Undeclared::NoTrigger(..) => {
+                Self::NoSetting
+            }
             Undeclared::SchemaExists(_) | Undeclared::Unhoused(..) => Self::DuplicateSchema,
             Undeclared::NoSchema(_) => Self::NoSchema,
             Undeclared::Unnamed(_) => Self::TooLongName,
@@ -319,6 +372,8 @@ impl From<&Untold> for State {
             Untold::Value(why) => Self::from(why),
             Untold::Missing(Missed::Relation, _) => Self::UndefinedTable,
             Untold::Missing(Missed::Function, _) => Self::UndefinedFunction,
+            Untold::Missing(Missed::Among, _) => Self::AmbiguousFunction,
+            Untold::Missing(Missed::Opening | Missed::Closing, _) => Self::Unreadable,
             Untold::Missing(Missed::Schema, _) => Self::NoSchema,
             Untold::Missing(Missed::Type | Missed::Setting, _) => Self::NoSetting,
             _ => Self::Unsupported,
@@ -368,6 +423,9 @@ impl From<&ExprEvaluationError> for State {
             ExprEvaluationError::Uncastable(..) => Self::Uncastable,
             ExprEvaluationError::Undefined(why) => Self::from(*why),
             ExprEvaluationError::Unknown(why) => Self::from(&**why),
+            ExprEvaluationError::Raised(why) => {
+                Letters::new(why.state()).map_or(Self::Raised, Self::Said)
+            }
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
@@ -478,7 +536,11 @@ mod tests {
     use leaph_gql_eval::window::WindowError;
     use leaph_gql_eval::wrong::{Undefined, Unknown};
     use leaph_gql_planner::PlannerError;
-    use leaph_sql::{Among, Clause, Flank, Location, Miswindow, Position, SqlError, Unreadable};
+    use leaph_sql::schema::{TriggerEvent, Version};
+    use leaph_sql::{
+        Among, Clause, Flank, Location, Misroutine, Misrow, Mistrigger, Miswindow, Position,
+        SqlError, Unreadable,
+    };
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
     use oleaph_gql::{
@@ -592,6 +654,7 @@ mod tests {
             (Unknown::Moment(some()), State::NoSuchTime),
             (Unknown::Great(some()), State::NoSuchTime),
             (Unknown::Figure(some(), some()), State::UnreadableTime),
+            (Unknown::Label(some(), some()), State::Unreadable),
             (Unknown::Word(some(), some()), State::UnreadableTime),
             (Unknown::Hour(13), State::UnreadableTime),
         ] {
@@ -714,6 +777,9 @@ mod tests {
         let missing = [
             (Missed::Relation, State::UndefinedTable),
             (Missed::Function, State::UndefinedFunction),
+            (Missed::Among, State::AmbiguousFunction),
+            (Missed::Opening, State::Unreadable),
+            (Missed::Closing, State::Unreadable),
             (Missed::Schema, State::NoSchema),
             (Missed::Type, State::NoSetting),
             (Missed::Setting, State::NoSetting),
@@ -904,6 +970,79 @@ mod tests {
     }
 
     #[test]
+    fn what_a_function_is_wrong_in_is_told_by_its_reason() {
+        let at = Location::START;
+        let routine = |why| SqlError::Routine { at, why };
+        let (name, of) = (some(), some());
+        all([
+            (
+                SqlError::Overloaded { name, of, at },
+                State::AmbiguousFunction,
+            ),
+            (
+                SqlError::NoParameter { name: some(), at },
+                State::NoParameter,
+            ),
+            (routine(Misroutine::Twice), State::Syntax),
+            (routine(Misroutine::NoVariable(some())), State::Syntax),
+            (routine(Misroutine::Redeclared(some())), State::Syntax),
+            (routine(Misroutine::Constant(some())), State::Constant),
+            (routine(Misroutine::Unset(some())), State::NoValue),
+            (routine(Misroutine::Inline), State::InvalidFunction),
+            (routine(Misroutine::Language(some())), State::NoSetting),
+            (routine(Misroutine::NoBody), State::InvalidFunction),
+            (routine(Misroutine::NoLanguage), State::InvalidFunction),
+            (routine(Misroutine::Named(some())), State::InvalidFunction),
+            (routine(Misroutine::Needed), State::InvalidFunction),
+            (
+                routine(Misroutine::Defaulted {
+                    declared: some(),
+                    of: some(),
+                }),
+                State::Mistyped,
+            ),
+            (
+                routine(Misroutine::Returned {
+                    declared: some(),
+                    of: None,
+                }),
+                State::InvalidFunction,
+            ),
+            (
+                routine(Misroutine::Row {
+                    declared: some(),
+                    why: Misrow::Few,
+                }),
+                State::InvalidFunction,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_trigger_is_told_by_its_reason() {
+        let at = Location::START;
+        let trigger = |why| SqlError::Trigger { at, why };
+        let (event, record) = (TriggerEvent::Delete, Version::New);
+        let field = some();
+        all([
+            (trigger(Mistrigger::Twice), State::Syntax),
+            (trigger(Mistrigger::Called), State::Unsupported),
+            (trigger(Mistrigger::OnView(some())), State::WrongObject),
+            (trigger(Mistrigger::Query), State::InvalidFunction),
+            (trigger(Mistrigger::Takes), State::InvalidFunction),
+            (
+                trigger(Mistrigger::NoField { record, field }),
+                State::UndefinedColumn,
+            ),
+            (trigger(Mistrigger::Other(some())), State::InvalidObject),
+            (
+                trigger(Mistrigger::Absent { event, record }),
+                State::InvalidObject,
+            ),
+        ]);
+    }
+
+    #[test]
     fn a_change_to_a_table_is_told_by_its_reason() {
         let name = || Name::new("some").unwrap();
         all([
@@ -939,6 +1078,8 @@ mod tests {
             (Undeclared::Queried(name()), State::WrongObject),
             (Undeclared::Reshaped(name()), State::InvalidTable),
             (Undeclared::Endless(name()), State::Recursion),
+            (Undeclared::Uncallable(name()), State::UndefinedFunction),
+            (Undeclared::Several(name()), State::AmbiguousFunction),
         ]);
         let missing = Uncataloged::Undeclared(Undeclared::Missing(name()));
         all([(Unanswered::Catalog(missing), State::UndefinedTable)]);

@@ -22,6 +22,7 @@ use self::sealed::Sealed;
 
 pub mod key;
 pub mod moment;
+pub mod program;
 pub mod recovery;
 mod sealed;
 

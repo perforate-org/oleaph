@@ -4,6 +4,7 @@ use leaph_sql::schema::{Commented, Part, Relation, Rename};
 
 use super::comments::found;
 use super::conditions::{again, confined};
+use super::views::functions::untaught;
 use super::{TableChange, Unmade, beside, house, missing, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
@@ -75,6 +76,10 @@ impl Renaming {
     pub fn done(&self, held: &Catalog) -> Result<Catalog, Undeclared> {
         let mut each = self.each(held)?.into_iter();
         each.try_fold(held.clone(), |held, (subject, now)| {
+            if let Subject::Function(callee) = &subject {
+                // What calls it says what it was called.
+                let _without = untaught(&held, callee)?;
+            }
             renaming::renamed(&held, (&subject, &now), again, confined)
         })
     }
@@ -135,7 +140,7 @@ fn renamed(subject: &Subject, now: &str, catalog: &Catalog) -> Result<Name, Refu
             index.map(|(_, index)| index.name().clone())
         }
         Subject::Sequence(name) | Subject::View(name) | Subject::Type(name) => Some(name.clone()),
-        Subject::Column(..) | Subject::Schema(_) => None,
+        Subject::Column(..) | Subject::Schema(_) | Subject::Function(_) => None,
     };
     whole.map_or_else(|| name(now), |whole| beside(&whole, now, catalog))
 }

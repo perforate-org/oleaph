@@ -86,7 +86,7 @@ fn tables_of_a_connection_stand_beside_all_others() {
             (
                 "EXPLAIN (COSTS off) SELECT * FROM t WHERE id = 1",
                 "gives [QUERY PLAN:25], (Function Scan on unnest), (  Function Call: \
-                 unnest(zipped(($temp_0_1)::integer[], ($temp_0_2)::text[]))), (  Filter: \
+                 unnest(zipped(($temp_1_1)::integer[], ($temp_1_2)::text[]))), (  Filter: \
                  (element(unnest, 1) = 1)), EXPLAIN, idle",
             ),
             (

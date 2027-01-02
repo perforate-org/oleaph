@@ -405,7 +405,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
     ) -> Result<(), Unanswered> {
         let nodes = of.1.iter().filter(|rows| matches!(rows, Rows::Nodes(_)));
         let mut left: Vec<_> = nodes.map(|rows| roster::<S>(*rows)).collect();
-        while !left.is_empty() {
+        while let [_, ..] = left.as_slice() {
             let (pages, rest) = self.page(&left, Whom::Tied).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
             let mut tries = Tries::default();

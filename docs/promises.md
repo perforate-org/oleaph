@@ -248,6 +248,9 @@ below are covered so far.
 | which seals the older files with the new key | Test: [`a_new_key_takes_over_from_an_old_one`](../crates/node/src/args/archival/sealed.rs) |
 | The database keeps running when the archive fails. | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
 | it stands still when rounds fail or hang | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
+| nodes put the program that they run into the archive as well | Test: [`a_node_notes_every_hour_which_program_it_runs`](../crates/node/src/chores/archive/program.rs) |
+| Every release takes programs out, whichever put them there. | Test: [`a_program_comes_out_of_the_archive_that_another_release_wrote`](../crates/node/src/args/archival/program.rs) |
+| A program that no node runs any more stays as long as the moments do. The last one always stays. | Test: [`a_program_goes_once_it_was_not_used_for_long_unless_none_was_later`](../crates/disk/program/src/tests.rs) |
 | A restore starts a new space. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It is checked against the old charter, so nobody has to trust another member. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It should be the same for all. | Test: [`every_member_of_a_committee_goes_back_to_the_same_state`](../crates/node/tests/console/archive.rs) |
@@ -525,6 +528,11 @@ below are covered so far.
 | `SET` is undone with the transaction or the savepoint that is rolled back | Test: [`what_a_transaction_sets_is_set_as_it_is_done`](../crates/access/doors/postgres/src/serve/tests.rs) |
 | `statement_timeout` stops a statement that runs longer with `57014` | Test: [`a_statement_runs_no_longer_than_is_set`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | nothing of it is changed | Test: [`a_change_that_is_stopped_is_made_whole_or_not_at_all`](../crates/access/query/tests/queries/declared/together/stopped.rs) |
+| The time of a `COPY` includes that in which the client sends its rows. | Test: [`a_copy_runs_no_longer_than_is_set`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| `idle_session_timeout` ends a connection whose client asks for nothing | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| `idle_in_transaction_session_timeout` one that leaves a transaction open | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| `transaction_timeout` one whose transaction takes longer | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| What the transaction did is undone, and the locks of the connection are free. | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | hold across all nodes | Model: [`oneAtATime`](../specs/locks/locks.qnt); Test: [`a_lock_keeps_others_out_until_it_is_given_back`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | A connection whose node dies or is cut off loses its locks 20 seconds later at most. | Test: [`one_who_falls_silent_loses_its_locks_for_good`](../crates/access/doors/postgres/src/connection/locks/tests.rs) |
 | a transaction that it began while it held a lock is not committed | Model: [`nonePast`](../specs/locks/locks.qnt); Test: [`what_began_with_a_lock_that_is_gone_is_not_done`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
@@ -619,11 +627,11 @@ below are covered so far.
 | Words in double quotes are a phrase, which a text must have as it is written: its words next to one another, in that order, each in the same form. | Test: [`a_phrase_is_told_of_as_its_texts_are`](../crates/search/index/tests/fits.rs) |
 | A text counts as soon as it is written. | Test: [`a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone`](../crates/search/words/tests/words.rs) |
 | In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give the same. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
-| The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
+| The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/indexes/nearest.rs) |
 | A vector of your own is found as soon as it is written, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
 | Someone finds the nearest of the nodes they see, and as many as if there were no others. | Test: [`the_nearest_are_of_those_seen`](../crates/access/gql/tests/queries/made_up/viewed/nearest.rs) |
 | In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may have different models. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
-| A node is found by either. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
+| A node is found by either. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/indexes/nearest.rs) |
 | The first change to anything that the query read drops it | Test: [`a_result_is_made_of_what_was_read_for_it`](../crates/shard/watches/src/shelf/tests.rs) |
 | A query that asks for the time runs each time | Test: [`what_is_of_the_call_alone_is_not_kept`](../crates/procedures/wasm/src/tests/cached.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
@@ -873,6 +881,16 @@ below are covered so far.
 | What it reads cannot be dropped, nor change its type, unless the statement says `CASCADE`, which drops the view. | Test: [`what_a_view_reads_stays_as_long_as_it_does`](../crates/access/gql/tests/queries/declared/views.rs) |
 | To whoever may not see one of the tables or columns that it reads, the view itself is not there. | Test: [`views_and_types_are_told_to_whoever_sees_what_they_are_of`](../crates/access/gql/tests/queries/declared/comments.rs); Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | `CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. | Test: [`a_view_may_take_the_place_of_another`](../crates/access/gql/tests/queries/declared/views.rs) |
+| A function is called wherever an expression may be, and does what its query says. | Test: [`a_call_is_what_the_query_of_the_function_says`](../crates/access/gql/tests/queries/declared/functions/values.rs) |
+| A function opens nothing up: whoever calls it needs the permissions that the tables ask for. | Test: [`whoever_may_not_see_what_a_function_reads_has_no_such_function`](../crates/access/gql/tests/queries/declared/functions/values.rs) |
+| A function that something calls stays. | Test: [`a_function_that_something_calls_stays_or_takes_that_along`](../crates/access/gql/tests/queries/declared/functions/values.rs); Test: [`rows_on_every_shard_go_by_functions`](../crates/access/query/tests/queries/declared/together/functions.rs) |
+| A function that gives the rows of a table goes with the table. | Test: [`the_rows_of_a_table_need_that`](../crates/access/gql/tests/queries/declared/functions/rows.rs) |
+| A function in PL/pgSQL gives what its steps come to, one after another. | Test: [`a_call_is_what_the_steps_come_to`](../crates/access/gql/tests/queries/declared/functions/steps.rs) |
+| What one raises fails the statement, with the message that it says. | Test: [`what_a_function_raises_fails_the_statement_where_it_is_reached`](../crates/access/gql/tests/queries/declared/functions/steps.rs) |
+| A trigger sees each row before it is written, and what it makes of the row is what is written. | Test: [`a_row_is_what_its_triggers_make_of_it`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| Nothing is done to a row of which one returns `NULL`. | Test: [`a_row_is_left_out_where_a_trigger_returns_nothing`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| The triggers of a table see it in the order of their names, each as the one before left it. | Test: [`triggers_see_a_row_in_the_order_of_their_names`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| Whether a row is there already goes by what the triggers make of the new one. | Test: [`a_row_is_there_already_by_what_its_triggers_make_of_it`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/columns/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |

@@ -2,9 +2,9 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::choice;
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;
+use crate::catalog::table::choice;
 
 /// Which rows of a table are to keep to something that it says of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +21,7 @@ impl Binds {
     const ALL: [Self; 2] = [Self::All, Self::Written];
 
     /// Appends it as a byte.
-    pub(super) fn encode(self, out: &mut Vec<u8>) {
+    pub(in crate::catalog::table) fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::All => 0,
             Self::Written => 1,
@@ -29,7 +29,7 @@ impl Binds {
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         choice(reader, Self::ALL)
     }
 }
@@ -56,7 +56,7 @@ impl Condition {
     }
 
     /// It, called `name`.
-    pub(super) fn called(&self, name: Name) -> Self {
+    pub(in crate::catalog::table) fn called(&self, name: Name) -> Self {
         Self::new(name, self.says.clone(), self.binds)
     }
 
@@ -66,7 +66,7 @@ impl Condition {
     }
 
     /// It, which `binds` those.
-    pub(super) fn binding(&self, binds: Binds) -> Self {
+    pub(in crate::catalog::table) fn binding(&self, binds: Binds) -> Self {
         Self {
             binds,
             ..self.clone()
@@ -86,7 +86,7 @@ impl Condition {
     }
 
     /// Appends `name | says | binds u8`.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.name.encode(out)?;
         self.says.encode(out)?;
         self.binds.encode(out);
@@ -94,7 +94,7 @@ impl Condition {
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let name = Name::decode(reader)?;
         let says = Clause::decode(reader)?;
         Ok(Self::new(name, says, Binds::decode(reader)?))

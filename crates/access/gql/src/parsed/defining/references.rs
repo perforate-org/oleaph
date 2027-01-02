@@ -15,10 +15,10 @@ use super::{Unmade, name, plain, refused};
 use crate::catalog::Catalog;
 use crate::catalog::index::by::{By, Sorted};
 use crate::catalog::name::Name;
-use crate::catalog::table::condition::Condition;
+use crate::catalog::table::constraint::condition::Condition;
+use crate::catalog::table::constraint::key::{Key, Rank};
+use crate::catalog::table::constraint::reference::{Action, Actions, Checked, Reference};
 use crate::catalog::table::preset::Filling;
-use crate::catalog::table::reference::key::{Key, Rank};
-use crate::catalog::table::reference::{Action, Actions, Checked, Reference};
 use crate::catalog::table::{Column, Rows, Table, Undeclared};
 use crate::plan::lower;
 

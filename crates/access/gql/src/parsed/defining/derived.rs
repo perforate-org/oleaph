@@ -1,5 +1,8 @@
 //! Tables that begin with the rows of a query.
 
+pub(crate) mod likened;
+pub(crate) mod refreshed;
+
 use leaph_sql::SqlError;
 use leaph_sql::schema::FillTable;
 

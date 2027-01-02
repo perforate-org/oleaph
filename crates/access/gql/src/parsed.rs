@@ -318,14 +318,17 @@ impl Parsed {
     fn may_ask_the_time(&self) -> bool {
         let may_be_view = match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => false,
-            Body::Sql(sql) => sql.parsed.mentions().tables().next().is_some(),
+            Body::Sql(sql) => {
+                let mentions = sql.parsed.mentions();
+                mentions.tables().next().is_some() || mentions.routines().next().is_some()
+            }
         };
         self.is_edit() || may_be_view || said::asks_the_time(self.read.text.as_str())
     }
 
     /// The tables and the views that it names, if it is SQL, and the enumerated
-    /// types.
-    pub(crate) fn mentioned(&self) -> [BTreeSet<Name>; 2] {
+    /// types, and what it calls functions by.
+    pub(crate) fn mentioned(&self) -> [BTreeSet<Name>; 3] {
         match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => Default::default(),
             Body::Sql(sql) => {
@@ -333,6 +336,7 @@ impl Parsed {
                 [
                     views::sources(&sql.parsed, path),
                     views::types(&sql.parsed, path),
+                    views::called(&sql.parsed, path),
                 ]
             }
         }

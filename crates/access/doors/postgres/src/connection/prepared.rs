@@ -11,7 +11,7 @@ use leaph_sql::{
 };
 use oleaph_client::Shards;
 use oleaph_doors::Load;
-use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, apart, labels};
+use oleaph_gql::{Asks, Defining, Lent, Parsed, Shape, Unfit, apart, labels};
 use oleaph_query::{Path, Queries, Text, Transaction, Value};
 use oleaph_shard::SpaceId;
 use oleaph_system::Labelled;
@@ -290,11 +290,11 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
 
     /// `text`, of which this was `looked` up, as it is asked where it is done, and the
     /// tables that it is shown there.
-    pub(super) async fn shown<'l>(
+    pub(super) async fn shown(
         &self,
         text: &Text,
-        looked: &'l Looked,
-    ) -> Result<(Text, Vec<(&'l Named, Shown)>), Refusal> {
+        looked: &Looked,
+    ) -> Result<(Text, Vec<(Named, Shown)>), Refusal> {
         let (mut text, elsewhere) = match looked.side() {
             Side::Shared | Side::Both => (text.clone(), Side::Own),
             Side::Own => (Temporary::before(text.clone()), Side::Shared),
@@ -305,16 +305,45 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
         {
             text = types.known(text);
         }
+        let tables = looked.shown().cloned().collect();
+        self.beside(text, tables, elsewhere).await
+    }
+
+    /// `text`, as it is asked where the `tables` are not that it reads, which are of the side
+    /// `of`, and those that it is shown there: also those that functions read which it calls.
+    pub(super) async fn beside(
+        &self,
+        mut text: Text,
+        mut tables: Vec<Named>,
+        of: Side,
+    ) -> Result<(Text, Vec<(Named, Shown)>), Refusal> {
+        if of == Side::Shared {
+            // Whatever is asked there knows of them by itself.
+            let lent = self.lent(&text).await?;
+            let read = lent.sources().into_iter();
+            let read = read.map(|name| Named::of(name.as_str()));
+            let read: Vec<_> = read.filter(|named| !tables.contains(named)).collect();
+            tables.extend(read);
+            text = text.borrowing(lent);
+        }
         let mut all = Vec::new();
-        for (place, named) in looked.shown().enumerate() {
+        for (place, named) in (1..).zip(tables) {
             let rows = self.read(format!("SELECT * FROM {}", named.spelt()));
-            let shape = self.shape(&self.parsed(&rows)?, elsewhere).await;
+            let shape = self.shape(&self.parsed(&rows)?, of).await;
             let shape = shape.map_err(Refusal::elsewhere)?;
             let shown = Shown::new(place, &shape.columns);
-            text = shown.beside(text, named);
+            text = shown.beside(text, &named);
             all.push((named, shown));
         }
         Ok((text, all))
+    }
+
+    /// The functions of the space that `text` calls, and the types of it that it names.
+    pub(super) async fn lent(&self, text: &Text) -> Result<Lent, Refusal> {
+        Ok(match &self.of {
+            Over::Of(client, space) => client.lent(*space, text).await?,
+            Over::Within(transaction) => transaction.lent(text).await?,
+        })
     }
 }
 

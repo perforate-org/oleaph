@@ -148,12 +148,18 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
     ) -> Result<(Text, Cow<'p, Parameters>), Refusal> {
         let path = self.settings.path();
         let (text, all) = self.block.tables(path).shown(text, looked).await?;
-        let mut given = parameters.clone();
+        let given = self.given(looked.side(), all).await?;
+        Ok((text, Cow::Owned(joined(parameters, given))))
+    }
+
+    /// The parameters that have the rows of the tables `all`, which are not of `side`.
+    async fn given(&mut self, side: Side, all: Vec<(Named, Shown)>) -> Result<Parameters, Refusal> {
+        let mut given = Parameters::new();
         for (named, shown) in all {
             let reading = shown.reading(&format!("TABLE {}", named.spelt()));
-            given.extend(shown.given(&apart(|| self.read(looked.side(), reading)).await?));
+            given.extend(shown.given(&apart(|| self.read(side, reading)).await?));
         }
-        Ok((text, Cow::Owned(given)))
+        Ok(given)
     }
 
     /// The rows of the query `words`, of tables that are not of `side`.
@@ -273,10 +279,13 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         let shown = Shown::new(0, columns);
         let reading = shown.reading(query.as_str().trim().trim_end_matches(';'));
         let rows = self.queried(&query.saying(reading), parameters).await?;
-        let mut given = parameters.clone();
-        given.extend(shown.given(&rows));
         let text = shown.known(Temporary::before(text.saying(fed.by(&shown.query()))));
-        self.own(text, &given).await
+        let path = self.settings.path();
+        let tables = self.block.tables(path);
+        let (text, all) = tables.beside(text, Vec::new(), Side::Shared).await?;
+        let mut given = self.given(Side::Own, all).await?;
+        given.extend(shown.given(&rows));
+        self.own(text, &joined(parameters, given)).await
     }
 
     /// Changes tables as `text`, which is `defining` something, says.
@@ -308,8 +317,12 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
     ) -> Result<Answer, Refusal> {
         let path = self.settings.path();
         let tables = self.block.tables(path);
-        if let Some(types) = tables.types(looked).await? {
-            self.learn(&types).await?;
+        let (types, lent) = (tables.types(looked).await?, tables.lent(&text).await?);
+        if let Some(types) = &types {
+            self.learn(types).await?;
+        }
+        self.block.temporary.borrow(&lent).await?;
+        if types.is_some() {
             self.confine(looked).await?;
         }
         self.own(Temporary::before(text), parameters).await
@@ -438,6 +451,16 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         }
         Ok(())
     }
+}
+
+/// `parameters`, and `more`.
+fn joined(parameters: &Parameters, mut more: Parameters) -> Parameters {
+    more.extend(
+        parameters
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    more
 }
 
 /// `column`, as it is written in a `CREATE TABLE`, without the next number of a sequence

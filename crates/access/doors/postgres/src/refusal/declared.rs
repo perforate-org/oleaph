@@ -78,8 +78,19 @@ impl Told {
 /// What there is to say of what a statement did, by `remark`.
 pub(super) fn remarked(remark: &Remark) -> Vec<Refusal> {
     match remark {
+        Remark::Skipped(Undeclared::Uncallable(name), _) => {
+            let own = name.halves().1;
+            let said = format!("function {own}() {MISSING}, skipping");
+            vec![Refusal::notice(said)]
+        }
         Remark::Skipped(why, target) => {
             let told = found(why, target).map_or_else(|| why.to_string(), |told| told.said);
+            let told = if matches!(why, Undeclared::NoTrigger(..)) {
+                // What is refused says it of a table.
+                told.replace(" for table ", " for relation ")
+            } else {
+                told
+            };
             vec![Refusal::notice(format!("{told}, skipping"))]
         }
         Remark::Fell(fallout) => fell(fallout),
@@ -124,6 +135,9 @@ const fn is_needed(why: &Undeclared) -> bool {
             | Undeclared::Typed(..)
             | Undeclared::Confined(_)
             | Undeclared::Housing(..)
+            | Undeclared::Speaking(_)
+            | Undeclared::Calling(_)
+            | Undeclared::Firing(..)
     )
 }
 
@@ -194,6 +208,27 @@ fn found(why: &Undeclared, target: &Target) -> Option<Told> {
             }
             let verb = sort.to_string().to_uppercase();
             let hint = format!("Use DROP {verb} to remove {}.", sort.one());
+            return Some(told.with(HINT, hint));
+        }
+        Undeclared::FunctionExists(_)
+        | Undeclared::NoFunction(_)
+        | Undeclared::Uncallable(_)
+        | Undeclared::TriggerExists(..)
+        | Undeclared::NoTrigger(..) => why.to_string(),
+        Undeclared::Several(_) => {
+            let hint = "Specify the argument list to select the function unambiguously.";
+            return Some(Told::new(why.to_string()).with(HINT, hint));
+        }
+        Undeclared::Returning(callee)
+        | Undeclared::Taking(_, callee)
+        | Undeclared::Omitting(callee) => {
+            let hint = format!("Use DROP FUNCTION {callee} first.");
+            return Some(Told::new(why.to_string()).with(HINT, hint));
+        }
+        Undeclared::Reforming(callee) => {
+            let detail = "Row type defined by OUT parameters is different.";
+            let hint = format!("Use DROP FUNCTION {callee} first.");
+            let told = Told::new(why.to_string()).with(DETAIL, detail);
             return Some(told.with(HINT, hint));
         }
         _ => return None,

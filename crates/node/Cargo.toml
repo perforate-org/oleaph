@@ -60,6 +60,7 @@ oleaph-query = { workspace = true, features = ["json"] }
 oleaph-graph.workspace = true
 oleaph-raft.workspace = true
 oleaph-remote.workspace = true
+oleaph-program.workspace = true
 oleaph-release.workspace = true
 oleaph-resp.workspace = true
 oleaph-hands.workspace = true

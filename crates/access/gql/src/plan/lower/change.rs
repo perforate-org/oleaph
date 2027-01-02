@@ -9,16 +9,17 @@ use leaph_gql::ast::{self, ExprKind, PropertyMapWrite};
 use leaph_gql::types::EdgeDirection;
 use leaph_gql_planner::plan::{
     KeyPart, MergeBy, OnConflict, Overriding, PlanOp, PropertyAssignment, RemovePlanItem, RowKey,
-    SetPlanItem, Str,
+    SetPlanItem, Str, YieldColumn,
 };
+use leaph_sql::schema::BEFORE_INSERT;
 use oleaph_data::PropertyId;
 
 use super::Refused;
-use super::expr::{Filler, Terms};
+use super::expr::{Filler, Terms, is_there};
 use super::names::Scope;
 use crate::catalog::table::Rows;
 use crate::catalog::table::preset::{Giving, Mint};
-use crate::plan::change::{Apart, Change, Fresh, Leaving, Merge, Met, Rewrite};
+use crate::plan::change::{Apart, Change, Fresh, Leaving, Left, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Property, Told};
 use crate::plan::{Landing, Slot, Step};
 
@@ -33,7 +34,7 @@ type Mints = Vec<(Slot, Mint)>;
 )]
 pub(super) fn change(
     terms: &mut Terms<'_>,
-    op: &PlanOp,
+    (op, rest): (&PlanOp, &[PlanOp]),
     scope: &mut Scope,
     steps: &mut Vec<Step>,
 ) -> Result<(), Refused> {
@@ -54,7 +55,9 @@ pub(super) fn change(
                 Some(name) => scope.bind(name),
                 None => scope.fresh(),
             };
-            let (change, mints) = added(terms, op, (slot, properties), scope)?;
+            let (mut change, mints) = added(terms, op, (slot, properties), scope)?;
+            let is_of = |step: &Step, end| matches!(step, Step::Change(Change::Node { slot: new, .. }, _) if *new == end);
+            know_ends(&mut change, |end| steps.iter().any(|step| is_of(step, end)));
             mint(mints, steps);
             change
         }
@@ -70,15 +73,79 @@ pub(super) fn change(
             Change::Rewrite(items.collect::<Result<_, _>>()?)
         }
         PlanOp::DetachDeleteVertex { variable } => {
-            return delete(variable, Leaving::WithEdges, scope, steps);
+            return delete((variable, Leaving::WithEdges), terms.left(), scope, steps);
         }
         PlanOp::DeleteVertex { variable } | PlanOp::DeleteEdge { variable } => {
-            return delete(variable, Leaving::Bare, scope, steps);
+            return delete((variable, Leaving::Bare), terms.left(), scope, steps);
         }
         other => return Err(super::refused(other)),
     };
-    steps.push(Step::Change(change));
+    steps.push(Step::Change(change, left(terms, op, rest)));
     Ok(())
+}
+
+/// What becomes of a row that `op`, before `rest`, is not done to. In SQL each row is of what
+/// the statement is about, but for one that holds several that `rest` has a row each of.
+fn left(terms: &Terms<'_>, op: &PlanOp, rest: &[PlanOp]) -> Left {
+    let (PlanOp::InsertVertex { variable, .. } | PlanOp::InsertEdge { variable, .. }) = op else {
+        return terms.left();
+    };
+    let Some(variable) = variable else {
+        return Left::Kept;
+    };
+    let is_it =
+        |one: &ast::Expr| matches!(&one.kind, ExprKind::Variable(name) if **name == **variable);
+    let is_among = |after: &PlanOp| {
+        let PlanOp::For { list, .. } = after else {
+            return false;
+        };
+        matches!(&list.kind, ExprKind::ListLiteral(all) if all.iter().any(is_it))
+    };
+    if rest.iter().any(is_among) {
+        Left::Kept
+    } else {
+        terms.left()
+    }
+}
+
+/// The condition on `entry`, which `list` has, that a trigger did not leave it out, where the
+/// list is of new rows of a table that has any.
+pub(super) fn is_made(
+    terms: &Terms<'_>,
+    (entry, list): (Slot, &ast::Expr),
+    (scope, steps): (&Scope, &[Step]),
+) -> Option<Step> {
+    let (ExprKind::ListLiteral(all), Left::Dropped) = (&list.kind, terms.left()) else {
+        return None;
+    };
+    let ExprKind::Variable(first) = &all.first()?.kind else {
+        return None;
+    };
+    let first = scope.slot(first)?;
+    let mut steps = steps.iter();
+    let rows = steps.find_map(|step| {
+        if let Step::Change(Change::Node { slot, labels, .. }, _) = step
+            && *slot == first
+        {
+            return Some(labels.iter().copied().map(Rows::Nodes).collect());
+        }
+        if let Step::Change(Change::Edge { slot, label, .. }, _) = step
+            && *slot == first
+        {
+            return Some(vec![Rows::Edges(*label)]);
+        }
+        None
+    });
+    let mut rows = rows.unwrap_or_else(Vec::new).into_iter();
+    let has_triggers = rows.any(|rows| terms.has_triggers(rows));
+    has_triggers.then(|| Step::Filter(vec![is_there(Expr::Bound(entry))]))
+}
+
+/// Has `change` know which of its ends are new too, as `is_new` says.
+fn know_ends(change: &mut Change, is_new: impl Fn(Slot) -> bool) {
+    if let Change::Edge { from, to, ends, .. } = change {
+        ends.extend([*from, *to].into_iter().filter(|end| is_new(*end)));
+    }
 }
 
 /// Has `steps` make `mints` for the rows, together with those for the changes
@@ -88,19 +155,21 @@ fn mint(mints: Mints, steps: &mut Vec<Step>) {
         return;
     }
     for step in steps.iter_mut().rev() {
-        let Step::Change(change) = step else {
+        let Step::Change(change, _) = step else {
             break;
         };
         match change {
             Change::Mint(all) => return all.extend(mints),
             // It neither adds rows nor takes any away.
             Change::Node { .. } | Change::Edge { .. } => {}
-            Change::Rewrite(_) | Change::Delete(_) | Change::Join(..) | Change::Close(_) => {
-                break;
-            }
+            Change::React(_)
+            | Change::Rewrite(_)
+            | Change::Delete(_)
+            | Change::Join(..)
+            | Change::Close(_) => break,
         }
     }
-    steps.push(Step::Change(Change::Mint(mints)));
+    steps.push(Step::Change(Change::Mint(mints), Left::Kept));
 }
 
 /// What becomes of rows that were matched with a pattern: the operators of
@@ -148,7 +217,10 @@ pub(super) fn merge(
             let between = [src, dst].map(|end| before.slot(end));
             ends.extend(between.into_iter().flatten());
         }
-        let (change, mints) = added(terms, op, (slot, properties), scope)?;
+        let (mut change, mints) = added(terms, op, (slot, properties), scope)?;
+        know_ends(&mut change, |end| {
+            made.iter().any(|(there, _)| *there == end)
+        });
         let mints = mints.into_iter();
         let mints = mints.map(|(place, of)| (place, Change::Mint(vec![(place, of)])));
         made.extend(mints.chain([(slot, change)]));
@@ -241,11 +313,13 @@ fn added(
         let labels = labels.iter().map(|label| terms.new_node_label(label));
         let labels: Vec<_> = labels.collect::<Result<_, _>>()?;
         let tables: Vec<_> = labels.iter().copied().map(Rows::Nodes).collect();
+        let made = terms.made(&properties);
         let (properties, mints) = with_presets(terms, (properties, *overriding), &tables, scope)?;
         let node = Change::Node {
             slot,
             labels,
             properties,
+            made,
         };
         return Ok((node, mints));
     }
@@ -287,6 +361,7 @@ fn added(
         from,
         label,
         to,
+        ends: Vec::new(),
         properties,
     };
     Ok((edge, mints))
@@ -563,7 +638,7 @@ fn called(op: &PlanOp) -> Option<&str> {
         return None;
     };
     match &**name {
-        [name] if [JOIN, CLOSE].contains(&&**name) => Some(&**name),
+        [name] if [JOIN, CLOSE, BEFORE_INSERT].contains(&&**name) => Some(&**name),
         _ => None,
     }
 }
@@ -582,12 +657,21 @@ pub(super) fn call(
 ) -> Result<(), Refused> {
     let PlanOp::CallProcedure {
         args,
-        yield_columns: None,
+        yield_columns,
         ..
     } = op
     else {
         return Err(super::refused(op));
     };
+    if let (Some(BEFORE_INSERT), [label, row]) = (called(op), &**args) {
+        let alias = |one: &YieldColumn| one.alias.clone();
+        let gives = yield_columns.as_deref().and_then(<[_]>::first);
+        let gives = gives.and_then(alias);
+        return react(terms, (label, row, gives), scope, steps);
+    }
+    if yield_columns.is_some() {
+        return Err(super::refused(op));
+    }
     let mut place = |of| -> Result<Slot, Refused> {
         let of = terms.expr(of, scope)?;
         if let Expr::Bound(slot) = of {
@@ -605,7 +689,31 @@ pub(super) fn call(
         (Some(CLOSE), [path]) => Change::Close(place(path)?),
         _ => return Err(Refused::unsupported("a call with these arguments")),
     };
-    steps.push(Step::Change(change));
+    steps.push(Step::Change(change, Left::Kept));
+    Ok(())
+}
+
+/// Adds the steps that have the triggers of the table `label` see the record `row`, which is to be
+/// added to it, and bind what they make of it to the variable that it `gives`.
+fn react(
+    terms: &mut Terms<'_>,
+    (label, row, gives): (&ast::Expr, &ast::Expr, Option<Str>),
+    scope: &mut Scope,
+    steps: &mut Vec<Step>,
+) -> Result<(), Refused> {
+    let ExprKind::Literal(Value::Text(label)) = &label.kind else {
+        return Err(Refused::unsupported("a call with these arguments"));
+    };
+    let label = terms.new_node_label(label)?;
+    let row = terms.expr(row, scope)?;
+    let asked = scope.fresh();
+    steps.push(Step::Let(asked, row));
+    let kept = match gives {
+        Some(name) => scope.bind(&name),
+        None => scope.fresh(),
+    };
+    let made = terms.making((asked, kept), label);
+    steps.push(Step::Change(Change::React(made), Left::Dropped));
     Ok(())
 }
 
@@ -613,16 +721,16 @@ pub(super) fn call(
 /// deletes too, for a vertex may go when the last of its edges goes beside
 /// it.
 fn delete(
-    variable: &str,
-    leaving: Leaving,
+    (variable, leaving): (&str, Leaving),
+    left: Left,
     scope: &Scope,
     steps: &mut Vec<Step>,
 ) -> Result<(), Refused> {
     let gone = (place(variable, scope)?, leaving);
-    if let Some(Step::Change(Change::Delete(all))) = steps.last_mut() {
+    if let Some(Step::Change(Change::Delete(all), _)) = steps.last_mut() {
         all.push(gone);
     } else {
-        steps.push(Step::Change(Change::Delete(vec![gone])));
+        steps.push(Step::Change(Change::Delete(vec![gone]), left));
     }
     Ok(())
 }

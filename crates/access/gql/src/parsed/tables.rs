@@ -16,6 +16,7 @@ use leaph_gql_planner::{
     PhysicalPlan, PlannerError, build_block_plan_with_schema, build_statement_plan_with_schema,
 };
 use leaph_sql::catalog::SystemSchema;
+use leaph_sql::schema::TriggerEvent;
 use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
@@ -258,6 +259,12 @@ impl PropertySchema for Named<'_> {
             .filter(|column| column.filling().is_none())
             .filter_map(|column| self.0.property_name(column.property()));
         unfilled.map(ToString::to_string).collect()
+    }
+
+    fn node_reacts_to_insert(&self, label: &str) -> bool {
+        let table = self.nodes(label).and_then(|rows| self.0.table(rows));
+        let mut triggers = table.into_iter().flat_map(Table::triggers);
+        triggers.any(|trigger| trigger.events().any(|event| event == TriggerEvent::Insert))
     }
 
     fn edge_property_defaults(&self, label: &str) -> Vec<(String, Expr)> {

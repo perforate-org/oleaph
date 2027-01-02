@@ -27,6 +27,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph console <dir>` | prints a link that opens the [console in a browser](browser.md) |
 | `oleaph space` | opens, moves, pays for or erases a space that [shares a shard](shared-shards.md) |
 | `oleaph archive <archive>` | shows the moments an [archive](backup.md) gives back |
+| `oleaph program <archive>` | shows the programs that [wrote an archive](backup.md#restore-what-another-release-wrote), or takes one out |
 | `oleaph seal <file>` | makes a key file that [seals an archive](backup.md#seal-the-archive), or adds a key to it |
 | `oleaph reseal <archive>` | seals an archive with [the first key](backup.md#change-the-sealing-key) alone |
 | `oleaph recovery <file>` | makes a [recovery key](backup.md#a-recovery-key) |

@@ -11,7 +11,7 @@ use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
 
-use super::{Assigned, Doomed, Rewriting, kept, minted, recorded};
+use super::{Assigned, Doomed, Rewriting, Triggers, kept, minted, recorded};
 use crate::catalog::index::entry::Seen;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::table::Rows;
@@ -19,9 +19,10 @@ use crate::catalog::table::preset::{Giving, Mint};
 use crate::plan::lower::Filler;
 use crate::row::element::Owner;
 use crate::run::Broken;
-use crate::run::change::reckon::Reckoner;
-use crate::run::eval::constant;
+use crate::run::change::reckon::{Added, Reckoner};
 use crate::run::eval::known::Known;
+use crate::run::eval::{Sight, constant};
+use crate::run::facts::Facts;
 use crate::run::facts::deeds::{Asked, Deed};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
@@ -38,7 +39,6 @@ pub(crate) async fn replay<G: Graph>(
 ) -> Result<(), Broken<G::Error>> {
     let mut stock = Stock::of(known, deeds, unseen).await?;
     for deed in deeds {
-        let reckoner = Reckoner::default;
         match deed {
             Deed::Node {
                 vertex,
@@ -51,9 +51,7 @@ pub(crate) async fn replay<G: Graph>(
                 let said =
                     |property| record.get(property).is_some() && !presets.contains(&property);
                 let record = with(record, stock.fill(tables, said)?)?;
-                let seen = Seen::Node(labels, &record);
-                let computed = known.facts().computed(seen, &reckoner())?;
-                let record = computed.unwrap_or(record);
+                let record = added(known.facts(), Seen::Node(labels, &record))?;
                 let near = near.iter().copied();
                 let added = known.facts_mut().add_vertex(labels.clone(), record, near);
                 if added != Some(*vertex) {
@@ -70,9 +68,7 @@ pub(crate) async fn replay<G: Graph>(
                     |property| record.get(property).is_some() && !presets.contains(&property);
                 let tables = std::iter::once(Rows::Edges(edge.label()));
                 let record = with(record, stock.fill(tables, said)?)?;
-                let seen = Seen::Edge(edge.label(), &record);
-                let computed = known.facts().computed(seen, &reckoner())?;
-                let record = computed.unwrap_or(record);
+                let record = added(known.facts(), Seen::Edge(edge.label(), &record))?;
                 let facts = known.facts_mut();
                 if facts.add_edge(edge.ends(), record, *value) != *edge {
                     return Err(Broken::Lost);
@@ -81,11 +77,21 @@ pub(crate) async fn replay<G: Graph>(
             Deed::Rewrite(all) => rewrite(known, all, &mut stock).await?,
             Deed::Delete { vertices, edges } => {
                 let doomed = Doomed::these(vertices.clone(), edges.clone());
-                doomed.delete(known).await?;
+                if !doomed.delete(known, Triggers::Fire).await?.is_empty() {
+                    return Err(Fault::Unwitting.into());
+                }
             }
         }
     }
     Ok(())
+}
+
+/// What is kept where `seen` is added. Whoever did that would have been told of a trigger
+/// that they see and that leaves it out.
+fn added(facts: &Facts, seen: Seen<'_>) -> Result<Record, Fault> {
+    let added = Reckoner::default().added(&Sight::new(facts), seen)?;
+    let Added { asked, kept } = added.ok_or(Fault::Unwitting)?;
+    Ok(kept.unwrap_or(asked))
 }
 
 /// `record`, and what `fill` has where it has nothing.
@@ -126,7 +132,7 @@ async fn rewrite<G: Graph>(
         outcomes.collect::<Result<Vec<_>, _>>()
     });
     for outcome in outcomes.await? {
-        outcome.write(known.facts_mut());
+        outcome.ok_or(Fault::Unwitting)?.write(known.facts_mut());
     }
     Ok(())
 }

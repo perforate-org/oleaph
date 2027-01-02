@@ -9,9 +9,9 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
-use super::condition::Binds;
+use super::constraint::condition::Binds;
+use super::constraint::reference::Reference;
 use super::preset::Giving;
-use super::reference::Reference;
 use super::{Column, Need, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::{Doubled, Seen};
