@@ -22,11 +22,13 @@ use leaph_sql::{Construct, Location, SqlError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_shares::Lease;
 
-use super::Edit;
+use super::edit::Edit;
 use crate::catalog::Catalog;
 use crate::catalog::table::Rows;
 use crate::catalog::table::view::reactions::Misfired;
-use crate::parsed::defining::views::series::{Act, Asking, Call, Doing, Step, Told, calls};
+use crate::parsed::defining::views::triggers::series::{
+    Act, Asking, Call, Doing, Step, Told, calls,
+};
 use crate::plan::given::of_session;
 use crate::query::answer::{Answered, Unplaced};
 use crate::run::change::reckon::{Fields, reckoned, value_of};
@@ -35,17 +37,17 @@ use crate::run::facts::gathered::weight::Weigh;
 use crate::run::facts::witnessed::Event;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::{Broken, Run};
+use crate::run::{Broken, Run, apart};
 
 /// How many statements may follow within one another: more are taken for some without an end.
 const DEEPEST: usize = 1000;
 
 /// What a statement comes to, as it is done.
-pub(in crate::query) type Acting<'a, G> =
+pub(super) type Acting<'a, G> =
     BoxFuture<'a, Result<Answered<Unplaced>, Broken<<G as Graph>::Error>>>;
 
 /// Whoever does the statements of triggers.
-pub(in crate::query) trait Doer: Sync {
+pub(super) trait Doer: Sync {
     /// The names that they go by.
     fn names(&self) -> &Catalog;
 
@@ -62,7 +64,14 @@ pub(in crate::query) trait Doer: Sync {
 }
 
 /// Someone who sees all of a graph and may change it, by the names in this.
-pub(super) struct Everyone<'c>(pub(super) &'c Catalog);
+pub(super) struct Everyone<'c>(&'c Catalog);
+
+impl<'c> Everyone<'c> {
+    /// Them, by the names in `catalog`.
+    pub(super) const fn by(catalog: &'c Catalog) -> Self {
+        Self(catalog)
+    }
+}
 
 impl Doer for Everyone<'_> {
     fn names(&self) -> &Catalog {
@@ -142,9 +151,26 @@ pub(super) struct Afterwards<'a, D> {
 }
 
 impl<'a, D: Doer> Afterwards<'a, D> {
+    /// Has triggers do what they do after `edit`, which is over and left the graph as `run` has
+    /// it, by the names in `whole`, each of their statements as `doer` does it.
+    pub(super) async fn of<G: Graph>(
+        edit: &Edit,
+        run: &mut Run<'_, G>,
+        (doer, whole): (&'a D, &'a Catalog),
+    ) -> Result<(), Broken<G::Error>> {
+        if run.known().facts().reactions().follow() {
+            let given = edit.given();
+            let mut after = Self::new(doer, whole, given.all());
+            let doings = edit.doings(whole);
+            apart(|| after.follow(run, &doings)).await?;
+            *run = run.taken().given(given);
+        }
+        Ok(())
+    }
+
     /// What is done as `doer` does it in a graph that has the names in `whole`, after a statement
     /// that was `given` these parameters.
-    pub(super) fn new(doer: &'a D, whole: &'a Catalog, given: &BTreeMap<String, Value>) -> Self {
+    fn new(doer: &'a D, whole: &'a Catalog, given: &BTreeMap<String, Value>) -> Self {
         Self {
             doer,
             whole,
@@ -155,7 +181,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
 
     /// Does all that is to be done after a statement that did `doings` and left the graph as `run`
     /// has it.
-    pub(super) async fn follow<G: Graph>(
+    async fn follow<G: Graph>(
         &mut self,
         run: &mut Run<'_, G>,
         doings: &[Doing],
@@ -263,7 +289,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
         written: &'s BTreeSet<PropertyId>,
     ) -> impl Iterator<Item = &'s Call> {
         let calls = self.calls.get(&rows).into_iter().flatten();
-        calls.filter(move |call| call.level == level && call.is_for(event, written))
+        calls.filter(move |call| call.level() == level && call.is_for(event, written))
     }
 
     /// What is to be done about what a statement `wrote`, in order.
@@ -272,7 +298,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
     fn made(&self, facts: &Facts, wrote: &Wrote) -> Result<Made, Fault> {
         let is_said = |of| wrote.said.contains(&of);
         let events = wrote.events.iter();
-        let (said, others): (Vec<_>, _) = events.partition(|one| is_said((one.rows, one.event)));
+        let (said, others): (Vec<_>, _) = events.partition(|one| is_said((one.rows, one.done)));
         let kinds = wrote.kinds.keys().copied();
         let (kinds, rest): (Vec<_>, _) =
             kinds.partition(|(rows, Reverse(event))| is_said((*rows, *event)));
@@ -295,7 +321,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
             let records = about.iter().map(|event| told.of(event));
             let records = records.collect::<Result<_, _>>()?;
             let Some(first) = about.first() else { continue };
-            made.add(facts, (told, records), (wrote, (first.rows, first.event)))?;
+            made.add(facts, (told, records), (wrote, (first.rows, first.done)))?;
         }
         for kind in kinds {
             let (rows, Reverse(event)) = kind;
@@ -313,7 +339,7 @@ impl<'a, D: Doer> Afterwards<'a, D> {
     /// Each call for rows that `events` were done to, with those that it is about.
     fn for_rows<'s>(&'s self, events: &[&'s Event]) -> Vec<(&'s Call, Vec<&'s Event>)> {
         let all = events.iter().copied().flat_map(|event| {
-            let calls = self.calls((event.rows, Level::Row), event.event, &event.written);
+            let calls = self.calls((event.rows, Level::Row), event.done, &event.written);
             calls.map(move |call| (call, event))
         });
         let all: Vec<_> = all.collect();
@@ -348,20 +374,21 @@ impl<'a, D: Doer> Afterwards<'a, D> {
         while let Some(call) = ahead.pop() {
             let Ok(told) = call.does() else { return false };
             looks_at.extend(&told.looks_at);
-            for asking in told.asks() {
-                match asking.act {
-                    Act::Look => {}
-                    Act::Tell => tells = tells.saturating_add(1),
-                    Act::Change => return false,
-                    Act::Add(rows) => {
-                        let of = |level| self.calls((rows, level), TriggerEvent::Insert, &none);
-                        if !added.insert(rows) || of(Level::Statement).next().is_some() {
-                            return false;
-                        }
-                        ahead.extend(of(Level::Row));
-                    }
-                }
+            let acts = || told.asks().map(|asking| asking.act);
+            tells = tells.saturating_add(acts().filter(|act| *act == Act::Tell).count());
+            if acts().any(|act| act == Act::Change) {
+                return false;
             }
+            let of = |rows, level| self.calls((rows, level), TriggerEvent::Insert, &none);
+            let mut adds = acts().filter_map(Act::added);
+            if adds.any(|rows| !added.insert(rows) || of(rows, Level::Statement).next().is_some()) {
+                return false;
+            }
+            ahead.extend(
+                acts()
+                    .filter_map(Act::added)
+                    .flat_map(|rows| of(rows, Level::Row)),
+            );
         }
         tells <= 1 && added.is_disjoint(&looks_at)
     }
@@ -400,7 +427,7 @@ impl Wrote {
     /// That of a statement that did `events` and `doings`.
     fn new(events: Vec<Event>, doings: &[Doing]) -> Self {
         let mut kinds: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        let done = events.iter().map(|one| (one.rows, one.event, &one.written));
+        let done = events.iter().map(|one| (one.rows, one.done, &one.written));
         let said = doings.iter().map(|one| (one.rows, one.event, &one.columns));
         for (rows, event, written) in done.chain(said) {
             kinds
@@ -408,10 +435,10 @@ impl Wrote {
                 .or_default()
                 .extend(written);
         }
-        let said = doings.iter().map(|one| (one.rows, one.event));
+        let all = doings.iter().map(|one| (one.rows, one.event));
         Self {
             events,
-            said: said.collect(),
+            said: all.collect(),
             kinds,
         }
     }
@@ -420,7 +447,7 @@ impl Wrote {
     fn tables(&self, told: &Told, of: (Rows, TriggerEvent)) -> Result<Tables, Fault> {
         let tables = told.tables.iter().map(|(version, columns)| {
             let events = self.events.iter();
-            let events = events.filter(|one| (one.rows, one.event) == of);
+            let events = events.filter(|one| (one.rows, one.done) == of);
             let rows = events.filter_map(|one| one.record(*version));
             let rows = rows.map(|record| row(record, columns));
             let rows = rows.collect::<Result<_, _>>()?;
@@ -502,12 +529,10 @@ impl Job {
         let rows = rows.filter(|(_, record)| is_asked(asking, record));
         let rows = rows.map(|(place, record)| {
             let fields = asking.ask.reads().iter().map(|name| {
-                let value = if name == TRIGGERED_ROW {
-                    Value::Int64(place)
-                } else {
-                    record.get(name).cloned().unwrap_or(Value::Null)
-                };
-                (name.clone(), value)
+                let is_place = name == TRIGGERED_ROW;
+                let value = is_place.then_some(Value::Int64(place));
+                let value = value.or_else(|| record.get(name).cloned());
+                (name.clone(), value.unwrap_or(Value::Null))
             });
             Value::Record(fields.collect())
         });
@@ -518,22 +543,21 @@ impl Job {
     /// Knows what `asking` gave, which are these `rows`: the first of each record, and how many
     /// there were.
     fn hear(&mut self, asking: &Asking, rows: Vec<Vec<Value>>) {
-        let mut given: BTreeMap<i64, (Vec<Value>, i64)> = BTreeMap::new();
-        for mut row in rows {
-            if row.is_empty() {
+        let mut found: BTreeMap<i64, (Vec<Value>, i64)> = BTreeMap::new();
+        for row in rows {
+            let mut values = row.into_iter();
+            let Some(Value::Int64(place)) = values.next() else {
                 continue;
-            }
-            let values = row.split_off(1);
-            if let [Value::Int64(place)] = row.as_slice() {
-                let (_, count) = given.entry(*place).or_insert((values, 0));
-                *count = count.saturating_add(1);
-            }
+            };
+            let first = || (values.collect(), 0);
+            let (_, count) = found.entry(place).or_insert_with(first);
+            *count = count.saturating_add(1);
         }
         for (place, record) in (0_i64..).zip(&mut self.records) {
             if !is_asked(asking, record) {
                 continue;
             }
-            let (values, count) = given.remove(&place).unwrap_or_default();
+            let (values, count) = found.remove(&place).unwrap_or_default();
             let values = values.into_iter().map(Some).chain(std::iter::repeat(None));
             let gives = asking.ask.gives().iter().zip(values);
             record.extend(gives.map(|(name, value)| (name.clone(), value.unwrap_or(Value::Null))));

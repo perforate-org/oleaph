@@ -1,5 +1,8 @@
 //! What a query answers, once the graph is out of it.
 
+pub mod frame;
+#[cfg(feature = "json")]
+pub mod json;
 pub(crate) mod pages;
 
 use std::collections::BTreeMap;

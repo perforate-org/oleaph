@@ -357,7 +357,7 @@ fn carry_out(
         edit => edit,
     }?;
     let edited = async {
-        let mut edited = edit.run(Draft::of(&Beside, &catalog)).await?;
+        let mut edited = Draft::of(&Beside, &catalog).run(&edit).await?;
         let answered = edited.answer(&catalog).await?;
         Ok((answered, edited.into_draft().conclude().await?))
     };

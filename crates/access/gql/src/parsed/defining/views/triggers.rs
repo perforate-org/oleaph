@@ -1,5 +1,7 @@
 //! Triggers as statements declare them and drop them, and what each does by now.
 
+pub(crate) mod series;
+
 use std::sync::Arc;
 
 use leaph_sql::schema::{
@@ -9,7 +11,6 @@ use leaph_sql::schema::{
 use leaph_sql::{Lowered, SqlError};
 use oleaph_data::PropertyId;
 
-use super::series;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::view::reactions::{Reaction, Reactions, reactions};

@@ -14,7 +14,7 @@ use leaph_sql::schema::{
 use leaph_sql::{Construct, Doing as Said, Location, SqlError};
 use oleaph_data::PropertyId;
 
-use super::triggers::{statement, told};
+use super::{statement, told};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::view::reactions::Misfired;
@@ -34,8 +34,7 @@ static KEPT: Kept<Text, Arc<Plans<Vec<Call>>>> = Kept::new();
 /// What a trigger does on one event, once a statement is over.
 #[derive(Debug, Clone)]
 pub(crate) struct Call {
-    /// What it is called for.
-    pub level: Level,
+    level: Level,
     event: TriggerEvent,
     /// The columns of which an update is to say something, or any if these are none.
     of: BTreeSet<PropertyId>,
@@ -43,6 +42,11 @@ pub(crate) struct Call {
 }
 
 impl Call {
+    /// What it is called for.
+    pub(crate) const fn level(&self) -> Level {
+        self.level
+    }
+
     /// Whether it is for `event`, which says something of the columns `written`.
     pub(crate) fn is_for(&self, event: TriggerEvent, written: &BTreeSet<PropertyId>) -> bool {
         let is_of = || self.of.is_empty() || !self.of.is_disjoint(written);
@@ -214,8 +218,8 @@ fn ready(trigger: Name, series: &Series, (rows, catalog): (Rows, &Catalog)) -> R
         if let Step::Ask(asking) = step
             && let Act::Add(added) = asking.act
         {
-            let table = catalog.table(added).into_iter();
-            let references = table.flat_map(Table::references);
+            let held = catalog.table(added).into_iter();
+            let references = held.flat_map(Table::references);
             looks_at.extend(references.map(|reference| Rows::Nodes(reference.to())));
         }
     }

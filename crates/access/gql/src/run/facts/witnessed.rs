@@ -14,13 +14,13 @@ pub(crate) struct Event {
     /// The table that it is in.
     pub rows: Rows,
     /// What was done.
-    pub event: TriggerEvent,
+    pub done: TriggerEvent,
     /// The columns that an update says something of.
     pub written: BTreeSet<PropertyId>,
     /// What it kept, if it was there.
-    was: Option<Record>,
+    pub was: Option<Record>,
     /// What it keeps, if it is there.
-    is: Option<Record>,
+    pub is: Option<Record>,
 }
 
 impl Event {
@@ -47,14 +47,14 @@ impl Witnessed {
     ) {
         for (rows, is) in now {
             let was = before.remove(&rows);
-            let event = match was {
+            let done = match was {
                 None => TriggerEvent::Insert,
                 Some(_) if written.is_empty() => continue,
                 Some(_) => TriggerEvent::Update,
             };
             self.0.push(Event {
                 rows,
-                event,
+                done,
                 written: written.clone(),
                 was,
                 is: Some(is),
@@ -62,7 +62,7 @@ impl Witnessed {
         }
         let gone = before.into_iter().map(|(rows, was)| Event {
             rows,
-            event: TriggerEvent::Delete,
+            done: TriggerEvent::Delete,
             written: BTreeSet::new(),
             was: Some(was),
             is: None,

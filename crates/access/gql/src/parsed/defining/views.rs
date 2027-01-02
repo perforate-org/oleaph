@@ -1,7 +1,6 @@
 //! Views as statements declare them and drop them.
 
 pub(super) mod functions;
-pub(crate) mod series;
 pub(crate) mod triggers;
 
 use std::collections::{BTreeMap, BTreeSet};

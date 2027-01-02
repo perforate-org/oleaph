@@ -580,8 +580,8 @@ impl Doomed {
         }
         left.extend(stay);
         know(known, edges.iter().copied().map(Owner::Edge)).await?;
-        let goes = edges.iter().copied().map(Owner::Edge);
-        for owner in goes.chain(vertices.iter().copied().map(Owner::Node)) {
+        let gone = edges.iter().copied().map(Owner::Edge);
+        for owner in gone.chain(vertices.iter().copied().map(Owner::Node)) {
             remove(known.facts_mut(), owner, triggers);
         }
         known.facts_mut().note(|| Deed::Delete { vertices, edges });

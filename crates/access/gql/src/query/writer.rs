@@ -33,9 +33,10 @@ use crate::catalog::table::{Column, Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::given::Given;
 use crate::plan::lower::unseen_presets;
+use crate::query::afterwards::{Acting, Afterwards, Doer};
 use crate::query::answer::{Answered, Unplaced};
-use crate::query::edit::afterwards::{Acting, Doer};
-use crate::query::edit::{Draft, Edit};
+use crate::query::draft::Draft;
+use crate::query::edit::Edit;
 use crate::run::change::replay::replay;
 use crate::run::facts::Facts;
 use crate::run::facts::deeds::Deed;
@@ -134,7 +135,7 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// As [`Edit::run`], with [`Fault::Forbidden`] when they may not do it, with
+    /// As [`Draft::run`], with [`Fault::Forbidden`] when they may not do it, with
     /// [`Fault::Unwitting`] when an error would tell them of what they do not
     /// see, and with [`Fault::Unfitting`] when it does not go with that. Where
     /// they left that out themselves, only with [`Fault::Outside`].
@@ -147,7 +148,7 @@ impl Writer {
         // What was done to rows with no statement is nothing for triggers.
         let _before = run.known().facts_mut().witnessed();
         let answer = self.step((edit, parameters), &mut run).await?;
-        let followed = edit.follow(&mut run, (self, &catalog)).await;
+        let followed = Afterwards::of(edit, &mut run, (self, &catalog)).await;
         followed.map_err(|broken| self.heard(broken))?;
         Ok(Ran {
             answer,

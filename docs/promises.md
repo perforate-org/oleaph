@@ -888,6 +888,13 @@ below are covered so far.
 | Nothing is done to a row of which one returns `NULL`. | Test: [`a_row_is_left_out_where_a_trigger_returns_nothing`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | The triggers of a table see it in the order of their names, each as the one before left it. | Test: [`triggers_see_a_row_in_the_order_of_their_names`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | Whether a row is there already goes by what the triggers make of the new one. | Test: [`a_row_is_there_already_by_what_its_triggers_make_of_it`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| A trigger `AFTER` a statement is called once all of its rows are written, for each of them or, with `FOR EACH STATEMENT`, once. | Test: [`triggers_are_called_once_rows_are_written`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| `REFERENCING` names tables of all the rows as they were and as they are. | Test: [`a_trigger_reads_all_rows_that_were_written`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| Where a trigger fails, nothing of the statement is done. | Test: [`a_trigger_keeps_rows_from_being_written`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| `RETURNING` has the rows as the statement wrote them. | Test: [`what_a_statement_returns_is_what_it_wrote`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| What one writes has the triggers of that table called in turn, before its next statement. | Test: [`triggers_have_others_called`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| Triggers that have one another called without an end are stopped. | Test: [`triggers_without_an_end_are_stopped`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| A trigger does what it does for whoever wrote the rows, who has to be allowed that as well. | Test: [`a_trigger_does_what_someone_may_do`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/columns/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |

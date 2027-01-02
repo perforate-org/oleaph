@@ -304,7 +304,7 @@ pub(crate) fn reckoned<'r>(
             let field = record.get(name).cloned();
             (*slot, field.unwrap_or(Value::Null))
         });
-        sight.eval(&says, &Row::of(fields.collect::<Vec<_>>()))
+        sight.eval(&says, &Row::of(fields))
     });
     values.collect()
 }

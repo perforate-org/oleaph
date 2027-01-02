@@ -261,10 +261,13 @@ fn a_trigger_does_what_someone_may_do() {
     };
     let may = [("item", Right::Update(Extent::Property(name("parts"))))];
     assert_eq!(does(&may), Ok("1".to_owned()));
-    let not = does(&[("item", Right::Update(Extent::Property(name("size"))))]);
-    assert!(not.is_err(), "{not:?}");
-    let not = does(&[]);
-    assert!(not.is_err(), "{not:?}");
+    for more in [
+        &[("item", Right::Update(Extent::Property(name("size"))))][..],
+        &[],
+    ] {
+        let not = does(more);
+        assert!(not.is_err(), "{more:?}: {not:?}");
+    }
 }
 
 /// What a trigger says of what someone does not see is not done without a word.
@@ -298,4 +301,23 @@ fn a_trigger_goes_by_nothing_that_someone_does_not_see() {
     assert_eq!(does(&["item"]), Ok(()));
     let not = does(&[]);
     assert!(not.is_err(), "{not:?}");
+}
+
+/// No row of a statement holds all of the others.
+#[test]
+fn a_trigger_may_sum_up_the_many_rows_of_a_statement() {
+    let mut asked = there(&[
+        "CREATE FUNCTION sums() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           UPDATE item SET parts = parts + made.n, size = size + made.s \
+             FROM (SELECT item, count(*) AS n, sum(size) AS s FROM added GROUP BY item) AS made \
+             WHERE no = made.item; RETURN NULL; END $$",
+        "CREATE TRIGGER sums AFTER INSERT ON part REFERENCING NEW TABLE AS added \
+         FOR EACH STATEMENT EXECUTE FUNCTION sums()",
+    ]);
+    asked.changes("INSERT INTO item SELECT g, 0 FROM generate_series(1, 3) g");
+    asked.changes("INSERT INTO part SELECT g, 2, g % 3 + 1 FROM generate_series(1, 3000) g");
+    asked.agrees(&[(
+        "SELECT no, size, parts FROM item ORDER BY no",
+        "1 | 2000 | 1000 ; 2 | 2000 | 1000 ; 3 | 2000 | 1000",
+    )]);
 }

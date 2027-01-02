@@ -200,3 +200,31 @@ quote = "The triggers of a table see it in the order of their names, each as the
 [[spec]]
 target = "docs/tables.md#triggers"
 quote = "Whether a row is there already goes by what the triggers make of the new one."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "A trigger `AFTER` a statement is called once all of its rows are written, for each of them or, with `FOR EACH STATEMENT`, once."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "`REFERENCING` names tables of all the rows as they were and as they are."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "What one writes has the triggers of that table called in turn, before its next statement."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "Where a trigger fails, nothing of the statement is done."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "Triggers that have one another called without an end are stopped."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "`RETURNING` has the rows as the statement wrote them."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "A trigger does what it does for whoever wrote the rows, who has to be allowed that as well."
