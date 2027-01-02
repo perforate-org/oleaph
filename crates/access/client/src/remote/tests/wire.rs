@@ -11,9 +11,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Answers, Asking, Command, Deadline, Destinations, Digest, Edition, Editions, End,
-    KvState, Lifetime, Limit, Method, Moments, Order, Outcome, ParcelDigest, Prefix, Quota, Scout,
-    Shown, Span, Unsettled, Version, Window, WriteBatch,
+    Abort, Answers, Asking, Chance, Command, Deadline, Destinations, Digest, Edition, Editions,
+    End, KvState, Lifetime, Limit, Method, Moments, Order, Outcome, ParcelDigest, Prefix, Quota,
+    Scout, Shown, Span, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 use proptest::prelude::*;
@@ -179,17 +179,25 @@ fn txn() -> impl Strategy<Value = Call> {
         .prop_map(|(id, progress)| Call::Txn(oleaph_storage::TxnId::new(id), progress))
 }
 
+/// What a call draws random values of.
+pub(super) fn chance() -> impl Strategy<Value = Chance> {
+    let drawn = any::<[u8; 32]>().prop_map(Chance::Drawn);
+    prop_oneof![Just(Chance::Call), Just(Chance::Missing), drawn]
+}
+
 /// Where a call is asked for from.
 fn sender() -> impl Strategy<Value = Option<Sender>> {
     proptest::option::of(any::<u64>().prop_map(Sender::new))
 }
 
 fn query() -> impl Strategy<Value = Call> {
-    (any::<(u64, u64)>(), any::<String>(), sender()).prop_map(|((at, now), arg, from)| {
+    let asked = (any::<(u64, u64)>(), chance(), any::<String>(), sender());
+    asked.prop_map(|((at, now), chance, arg, from)| {
         let call = crate::fixture::call("get", &[&arg]).with_access(oleaph_storage::Access::Read);
         let call = call.sent_from(from);
         let now = Deadline::from_millis(now);
-        Call::Query(Box::new(Query::new(Version::new(at), now, call).unwrap()))
+        let query = Query::new(Version::new(at), now, call).unwrap();
+        Call::Query(Box::new(query.drawing_from(chance)))
     })
 }
 
@@ -210,11 +218,18 @@ fn scout() -> impl Strategy<Value = Scout> {
 }
 
 fn rehearse() -> impl Strategy<Value = Call> {
-    let asked = (any::<(u64, u64)>(), any::<String>(), sender(), scout());
-    asked.prop_map(|((at, now), arg, from, read)| {
+    let asked = (
+        any::<(u64, u64)>(),
+        chance(),
+        any::<String>(),
+        sender(),
+        scout(),
+    );
+    asked.prop_map(|((at, now), chance, arg, from, read)| {
         let call = crate::fixture::call("get", &[&arg]).sent_from(from);
         let when = (Version::new(at), Deadline::from_millis(now));
-        Call::Rehearse(Box::new(Rehearse::new(when, call, read).unwrap()))
+        let ahead = Rehearse::new(when, call, read).unwrap();
+        Call::Rehearse(Box::new(ahead.drawing_from(chance)))
     })
 }
 

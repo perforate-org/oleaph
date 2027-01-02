@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use oleaph_feed::{Acts, Done, Followers};
 use oleaph_shard::{Applied, FieldedShard, Shard};
 use oleaph_storage::{
-    Coming, Command, Deadline, Noted, Notes, Outcome, PagedError, Prefix, Tried, Version,
+    Chance, Coming, Command, Deadline, Noted, Notes, Outcome, PagedError, Prefix, Tried, Version,
 };
 use oleaph_watches::Watches;
 
@@ -161,7 +161,7 @@ pub(super) fn apply_apart<N: Notes>(
 pub(super) fn apply_tried(
     (state, done): (&mut FieldedShard, &mut Vec<Done>),
     stamp: (Version, Deadline),
-    command: (Command, Option<Tried>),
+    command: (Command, Option<Tried>, Chance),
     mut noted: impl FnMut(Noted<'_>),
 ) -> Result<Applied, PagedError> {
     let (before, mut acts) = (state.kv().version(), Acts::of(state));

@@ -510,6 +510,29 @@ impl<M> KvStateOn<M> {
         })
     }
 
+    /// What becomes of `call`, which runs once, as [`KvState::apply`](super::KvState::apply)
+    /// says of it now whatever it does: what it came to, or why it cannot run.
+    /// `None` while it may run.
+    #[must_use]
+    pub fn comes_to(&self, call: &Call) -> Option<Outcome> {
+        match self.unmet(call.cause()?) {
+            Ok(None) => None,
+            Ok(Some((at, reply))) => Some(Outcome::Called {
+                at: Stamp::new(at, self.clock.now()),
+                reply,
+                burned: 0,
+            }),
+            Err(abort) => Some(Outcome::Aborted(abort)),
+        }
+    }
+
+    /// Whether `call`, which runs once, ran, as far as the shard remembers.
+    #[must_use]
+    pub fn has_run(&self, call: &Call) -> bool {
+        let brought = call.cause();
+        brought.is_some_and(|cause| self.procedures.recall(cause).is_some())
+    }
+
     /// Whether replicas index the values here for search.
     #[must_use]
     pub const fn searchable(&self) -> Searchable {
@@ -844,7 +867,7 @@ impl<M: Medium> KvStateOn<M> {
         let now = self.clock.now();
         let call = &call.placed(version, now);
         let kept = match self.procedures.resolve(call, now) {
-            Ok(resolved) => resolved,
+            Ok(resolved) => resolved.drawing_from(call.chance().unwrap_or(self.chance)),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
@@ -1176,10 +1199,7 @@ impl<M: Medium> KvStateOn<M> {
             Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))
         };
         // One that cannot run, now or later, is not awaited for ever.
-        if !matches!(
-            outcome,
-            Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })
-        ) {
+        if !matches!(&outcome, Outcome::Aborted(abort) if abort.is_passing()) {
             self.procedures.forget(id);
         }
         Ok(outcome)
@@ -1214,7 +1234,7 @@ impl<M: Medium> KvStateOn<M> {
         if let Err(abort) = self.check(version, prepare.transaction())? {
             return Ok(Outcome::Aborted(abort));
         }
-        if !self.bears_out(&read)? {
+        if !self.latest().bears_out(&read)? {
             return Ok(Outcome::Aborted(Abort::Unfounded(id)));
         }
         let outcome = self.prepare(version, prepare, graph)?;

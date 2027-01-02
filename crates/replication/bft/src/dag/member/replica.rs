@@ -1350,8 +1350,9 @@ impl<H: Host> Replica<H> {
             return;
         }
         // The first that comes to the desk from here on draws again.
-        let foresight = Foresight::of(&inner.member, self.host.now());
-        let signed = self.desk.sign(self.host.caller(), &foresight);
+        let now = self.host.now();
+        let foresight = Foresight::of(&inner.member, now);
+        let signed = self.desk.sign((self.host.caller(), now), &foresight);
         if good && !signed.is_empty() {
             self.give(inner, signed);
         }

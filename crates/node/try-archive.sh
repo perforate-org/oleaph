@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the node of an archive that `pack.sh` made, away from this repository:
 # makes a cluster, writes to it, reads that again once the node was stopped and
-# started, and opens the console's page.
+# started, opens the console's page, and takes the program out of an archive of
+# the cluster.
 #
 #     crates/node/try-archive.sh <archive>
 set -euo pipefail
@@ -47,7 +48,7 @@ start() {
   rm -f enough log
   { until [ -e enough ]; do sleep 0.2; done; echo quit; } |
     "$oleaph" run --id 1 --dir node --listen $listen --client "$client" \
-      --http $http --http-gql default --console $console "$@" > log 2>&1 &
+      --archive kept --http $http --http-gql default --console $console "$@" > log 2>&1 &
   node=$!
   for _ in {1..150}; do
     if grep -qs ready log; then return; fi
@@ -82,6 +83,15 @@ if ! script=$(grep -o '/nsh\.[0-9a-f]*\.js' answer | head -n 1); then
 fi
 curl --fail --silent --show-error --compressed "http://$console$script" > answer
 test -s answer
+for _ in {1..600}; do
+  if "$oleaph" program kept | grep -q 'last ran at'; then break; fi
+  sleep 0.2
+done
 stop
+"$oleaph" program kept --to taken.exe
+program=$oleaph
+if [ -f "$oleaph.exe" ]; then program+=.exe; fi
+cmp "$program" taken.exe
+test "$(./taken.exe --version | tr -d '\r')" = "$said"
 echo
 echo "== it runs, and keeps what it is given"

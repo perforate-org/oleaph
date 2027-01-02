@@ -167,6 +167,7 @@ impl Failure {
                         | Abort::Held { .. }
                         | Abort::Crowded
                         | Abort::Starting
+                        | Abort::Undrawn
                 )
         );
         if again {
@@ -669,8 +670,10 @@ mod tests {
 
     #[test]
     fn a_read_refused_is_run_again_and_one_unanswered_is_not() {
-        let refused = Failure::of_read(ClientError::Refused(Abort::Crowded));
-        assert_eq!(refused.code(), "conflict");
+        for abort in [Abort::Crowded, Abort::Undrawn] {
+            let refused = Failure::of_read(ClientError::Refused(abort));
+            assert_eq!(refused.code(), "conflict");
+        }
         let unanswered = Failure::of_read(ClientError::Unanswered);
         assert_eq!(unanswered.code(), "unavailable");
     }

@@ -2,7 +2,7 @@
 //! asks for them, and how apps meet the web.
 //!
 //! ```text
-//! query = u64(at) u64(now) bytes(command)
+//! query = u64(at) u64(now) chance bytes(command)
 //! face  = (0 procedures | 1 handler) digest bodies bytes(rules) reads
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! rolled = 0 none | 1 rollout
@@ -20,9 +20,10 @@ use oleaph_rates::Rules;
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Glance, Reading};
 use oleaph_storage::{
-    Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
-    Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness, Reads,
-    Searched, Shown, Stamp, Touches, Uncatalogued, Unreadable, Unsettled, Version, View, Worked,
+    Abort, Access, Allowance, AppName, Bodies, Body, Caller, Chance, Command, Deadline, Digest,
+    Editions, Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness,
+    Reads, Searched, Shown, Stamp, Touches, Uncatalogued, Unreadable, Unsettled, Version, View,
+    Worked,
 };
 
 use super::as_of::waiting;
@@ -162,6 +163,7 @@ impl Faced {
 pub struct Query {
     at: Version,
     now: Deadline,
+    chance: Chance,
     call: oleaph_storage::Call,
 }
 
@@ -177,7 +179,20 @@ impl Query {
             && call.app_name().is_some()
             && call.body().is_none()
             && call.cause().is_none();
-        answers.then_some(Self { at, now, call })
+        answers.then_some(Self {
+            at,
+            now,
+            chance: Chance::Missing,
+            call,
+        })
+    }
+
+    /// The same, whose random values are made of `chance`, which whoever asks
+    /// it may choose, as it only reads, and which is the same for every
+    /// member.
+    #[must_use]
+    pub fn drawing_from(self, chance: Chance) -> Self {
+        Self { chance, ..self }
     }
 
     /// The call.
@@ -234,6 +249,7 @@ impl Query {
         out.push(QUERY);
         out.extend_from_slice(&self.at.get().to_le_bytes());
         out.extend_from_slice(&self.now.nanos().to_le_bytes());
+        self.chance.encode(out);
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
@@ -246,11 +262,13 @@ impl Query {
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
         let now = Deadline::from_nanos(reader.read()?);
+        let chance = Chance::decode(reader)?;
         let Command::Call(call) = Command::decode(ASKED, reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
         let call = call.sent_from(read_sender(reader)?);
-        Self::new(at, now, call).ok_or(DecodeError::Invalid)
+        let query = Self::new(at, now, call).ok_or(DecodeError::Invalid)?;
+        Ok(query.drawing_from(chance))
     }
 
     /// The answer of `replica`: what the call comes to on its state as of
@@ -295,7 +313,7 @@ impl Query {
             Err(unreadable) => return Ok(Err(unreadable)),
         };
         let seen = (view, Graphed::Version(self.at));
-        ran((state, beside), call, seen, self.now).map(Ok)
+        ran((state, beside), call, seen, (self.now, self.chance)).map(Ok)
     }
 }
 
@@ -318,16 +336,16 @@ impl Graphed {
     }
 }
 
-/// What `call`, told that it is `now` or later, comes to on the keys of `view`
+/// What `call`, told that it is the moment of `at` or later and drawing of its chance, comes to on the keys of `view`
 /// and on `graph`, both of `state`: `None` when it asks for
 /// outcalls or publishes, which only a command does.
 fn ran<M: Medium>(
     reading: (Reading<'_, M>, &Beside),
     call: &oleaph_storage::Call,
     seen: (View<'_, M>, Graphed),
-    now: Deadline,
+    at: (Deadline, Chance),
 ) -> Result<Option<Outcome>, M::Error> {
-    Ok(match read(reading, call, seen, now)? {
+    Ok(match read(reading, call, seen, at)? {
         Tried::Came(outcome) => Some(outcome),
         Tried::Awaits(..) => Some(Outcome::Aborted(Abort::Wanting)),
         Tried::Writes(_) => None,
@@ -339,12 +357,12 @@ pub(super) fn read<M: Medium>(
     (state, beside): (Reading<'_, M>, &Beside),
     call: &oleaph_storage::Call,
     (view, graph): (View<'_, M>, Graphed),
-    now: Deadline,
+    (now, chance): (Deadline, Chance),
 ) -> Result<Tried, M::Error> {
     let (kv, at) = (state.kv(), view.at());
     let now = now.max(view.moment());
     let kept = match kv.resolve(call, now)? {
-        Ok(kept) => answering(state, beside, kept, call),
+        Ok(kept) => answering(state, beside, kept.drawing_from(chance), call),
         Err(abort) => return Ok(Tried::Came(Outcome::Aborted(abort))),
     };
     let shelf = beside.shelf(state, (&kept, call), (at, now));
@@ -385,17 +403,17 @@ fn replied(outcome: Option<Outcome>) -> Reply {
 }
 
 /// The answer of `replica`, which leads its shard, to `call` of an app, which
-/// only reads, as of the moment and told that it is then: when only the
+/// only reads, as of the moment, told that it is then and drawing of the chance: when only the
 /// shard's clock is short of the moment, it pledges that nothing more commits
 /// by then. The call may use `beside`, which notes what it looks at.
 pub(super) async fn lead(
     replica: &impl Replicated,
     beside: Beside,
-    (moment, call): (Deadline, oleaph_storage::Call),
+    ((moment, chance), call): ((Deadline, Chance), oleaph_storage::Call),
 ) -> Reply {
     let call = Arc::new(call);
     let asked = |pledged| {
-        let asked = (moment, Arc::clone(&call));
+        let asked = ((moment, chance), Arc::clone(&call));
         as_of(replica, beside.clone(), asked, pledged)
     };
     let reply = asked(Deadline::ZERO).await;
@@ -412,7 +430,7 @@ pub(super) async fn lead(
 async fn as_of(
     replica: &impl Replicated,
     beside: Beside,
-    (moment, call): (Deadline, Arc<oleaph_storage::Call>),
+    ((moment, chance), call): ((Deadline, Chance), Arc<oleaph_storage::Call>),
     pledged: Deadline,
 ) -> Reply {
     let whose = call.whose(replica.shard().space().get());
@@ -428,7 +446,7 @@ async fn as_of(
         };
         let opened = state.kv().opened(&call, held);
         let seen = (view, Graphed::Moment(moment));
-        ran((state, &beside), &opened, seen, moment).map(replied)
+        ran((state, &beside), &opened, seen, (moment, chance)).map(replied)
     });
     told(read.await)
 }

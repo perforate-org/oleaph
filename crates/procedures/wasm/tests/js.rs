@@ -20,13 +20,13 @@ use oleaph_data::{Path, Standard};
 use oleaph_gql::{Granting, Permit, Right, Selected, Whom};
 use oleaph_grants::Grants;
 use oleaph_objects::{Secret, VoucherId};
-use oleaph_shard::{Applied, ShardState};
+use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
-    Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Config,
-    Deadline, Digest, Face, Fetched, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE,
-    KEPT_WHILE_READ, Kept, KvState, Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled,
-    Outcome, Place, Request, Response, Said, Scribe, Searched, Seek, Seeking, Sure as _, UNSENT,
-    Unanswered, Version, WriteBatch, group,
+    Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Chance, Command,
+    Config, Deadline, Digest, Face, Fetched, Header, Hit, Incoming, Install, Interpreted,
+    KEPT_WHILE, KEPT_WHILE_READ, Kept, KvState, Language, Level, LogEntry, Method, Noted,
+    OutcallId, Outcalled, Outcome, Place, Request, Response, Said, Scribe, Searched, Seek, Seeking,
+    Sure as _, UNSENT, Unanswered, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -390,6 +390,32 @@ fn a_hono_app_reads_who_called_and_the_calls_moment() {
         (200, "1234567 1234567".to_owned()),
         "Date.now and the host's clock read the moment"
     );
+}
+
+#[test]
+fn a_hono_app_draws_what_nobody_knows_ahead_from_crypto_alone() {
+    let drawn = |chance, path| {
+        let mut state = ShardState::new(Shard::first(), installed());
+        let get = Incoming::new(Method::Get, path, Vec::new(), Vec::new());
+        let at = (Version::new(2), Deadline::ZERO);
+        let command = (Command::Call(Call::web(js(), &get).unwrap()), chance);
+        let Ok(Applied::Data(outcome)) = state.apply_drawing(at, command, |_| {}) else {
+            panic!("the shard holds the app");
+        };
+        outcome
+    };
+    let [first, second] = [[1; 32], [2; 32]].map(Chance::Drawn);
+    assert_eq!(drawn(first, "/drawn"), drawn(first, "/drawn"));
+    assert_ne!(drawn(first, "/drawn"), drawn(second, "/drawn"));
+    let without = drawn(Chance::Missing, "/drawn");
+    assert_eq!(without, Outcome::Aborted(Abort::Undrawn));
+    let random = drawn(Chance::Missing, "/random");
+    assert_eq!(
+        random,
+        drawn(first, "/random"),
+        "Math.random waits for none"
+    );
+    assert!(matches!(random, Outcome::Called { .. }), "{random:?}");
 }
 
 #[test]

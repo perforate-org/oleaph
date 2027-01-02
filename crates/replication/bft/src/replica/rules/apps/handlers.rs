@@ -26,6 +26,16 @@
 //! app was removed, say, or may not touch those keys. A message is given up
 //! once its own moment passes, as one that comes too late anywhere
 //! ([`FieldedState::became`]).
+//!
+//! # Random values
+//!
+//! A call across shards that draws random values asks the shard of its first
+//! key for one ([`Handlers::pledge`]). Whoever asked sees the value and may
+//! stop there if they dislike it, so the shard owes the call too, from then on
+//! until it ran: the members run it if nobody else does ([`HEAD_START`]).
+//! A handler that draws is given its value the same way. Neither the shard nor,
+//! as they need its proof, any other prepares a part of it with another
+//! (`specs/ahead/ahead.qnt`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -34,7 +44,8 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Call, Cause, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Outcome, Version,
+    Abort, Call, Cause, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Outcome, Pledge,
+    Random, Version,
 };
 
 use super::Sitting;
@@ -48,23 +59,41 @@ use crate::wire::{put_count, read_count};
 /// hour, as long as another shard may be away.
 const TRIES: Duration = Duration::from_secs(3_600);
 
+/// How long a call that was given a value may take to run, unless what brought
+/// it says so itself: as long as a request that its user signs may.
+const PLEDGED: Duration = Duration::from_secs(300);
+
+/// How many members' turns whoever asked for a value has to run the call, before
+/// the first member does.
+const HEAD_START: usize = 2;
+
+/// How many calls a shard owes at a time as it gave them values.
+const MOST_PLEDGED: usize = 1_024;
+
+/// How many bytes those may take.
+const MOST_PLEDGED_BYTES: usize = 64 << 20;
+
 /// What a handler takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Due {
     /// The answer to this outcall of the shard's.
     Answer(OutcallId),
-    /// This message.
+    /// This message: also one that a user or nobody sent, whose call was given a
+    /// random value.
     Message(MessageId),
+    /// What this call of a daemon, which was given a random value, is made of.
+    Daemon(MessageId),
 }
 
 impl Due {
-    /// What `call` takes, if a shard makes it.
+    /// What `call`, which runs once, takes.
     fn of(call: &Call) -> Option<Self> {
         Some(match call.cause()? {
             Cause::Answer(id) => Self::Answer(*id),
             Cause::Message(delivery) => Self::Message(delivery.id()),
-            Cause::Daemon(_) | _ => return None,
+            Cause::Daemon(_) => Self::Daemon(call.of_daemon()?),
+            _ => return None,
         })
     }
 
@@ -72,7 +101,7 @@ impl Due {
     fn place(self, sitting: Sitting<'_>) -> Option<usize> {
         sitting.place(match self {
             Self::Answer(id) => id.parts().0.get(),
-            Self::Message(id) => {
+            Self::Message(id) | Self::Daemon(id) => {
                 let first = id.bytes().first_chunk().copied().unwrap_or_default();
                 u64::from_le_bytes(first)
             }
@@ -115,19 +144,23 @@ enum Word {
     Answer(Outcalled),
     /// A message sent as this outcall, which makes this call.
     Message(OutcallId, Box<Call>),
+    /// That this call, which the shard gave a random value, runs.
+    Pledge(Box<Call>),
 }
 
 /// The tag of [`Word::Answer`].
 const ANSWER: u8 = 0;
 /// The tag of [`Word::Message`].
 const MESSAGE: u8 = 1;
+/// The tag of [`Word::Pledge`].
+const PLEDGE: u8 = 2;
 
 impl Word {
     /// What it is for.
     fn due(&self) -> Option<Due> {
         match self {
             Self::Answer(outcalled) => Some(Due::Answer(outcalled.id())),
-            Self::Message(_, call) => Due::of(call),
+            Self::Message(_, call) | Self::Pledge(call) => Due::of(call),
         }
     }
 
@@ -135,20 +168,20 @@ impl Word {
     fn call(&self, kv: &FieldedState) -> Option<Call> {
         match self {
             Self::Answer(outcalled) => handing(kv, outcalled),
-            Self::Message(_, call) => Some(Call::clone(call)),
+            Self::Message(_, call) | Self::Pledge(call) => Some(Call::clone(call)),
         }
     }
 
     /// The message it is, if it is one.
     fn incoming(&self) -> Option<Incoming> {
         match self {
-            Self::Answer(_) => None,
+            Self::Answer(_) | Self::Pledge(_) => None,
             Self::Message(sent, call) => Incoming::of(*sent, call),
         }
     }
 
-    /// Its bytes: `0` and the answer, or `1 | at u64 | index u32` and the
-    /// call.
+    /// Its bytes: `0` and the answer, `1 | at u64 | index u32` and the
+    /// call, or `2` and the call.
     fn content(&self) -> Vec<u8> {
         match self {
             Self::Answer(outcalled) => [&[ANSWER][..], &whole(outcalled)].concat(),
@@ -160,6 +193,7 @@ impl Word {
                 bytes.extend_from_slice(&call_content(Call::clone(call)));
                 bytes
             }
+            Self::Pledge(call) => [vec![PLEDGE], call_content(Call::clone(call))].concat(),
         }
     }
 
@@ -176,6 +210,7 @@ impl Word {
                 let sent = OutcallId::new(Version::new(reader.read()?), reader.read()?);
                 Ok(Self::Message(sent, Box::new(read_sent(reader.rest())?)))
             }
+            PLEDGE => Ok(Self::Pledge(Box::new(read_sent(reader.rest())?))),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -187,7 +222,33 @@ struct Owed {
     /// Until when it is.
     until: Deadline,
     word: Word,
+    /// The random value its handler was given, if it asked for one.
+    drawn: Option<[u8; 32]>,
+    /// How many bytes it takes, where those are counted.
+    weight: usize,
     handed: Handed,
+}
+
+impl Owed {
+    /// The call that hands it to its handler, if one of `kv` takes it.
+    fn call(&self, kv: &FieldedState) -> Option<Call> {
+        let call = self.word.call(kv)?;
+        Some(match self.drawn {
+            Some(value) => call.drawing(Some(Random::Given(value))),
+            None => call,
+        })
+    }
+
+    /// Whether anyone is to try to run it at `now`, for which `kv` owes it.
+    ///
+    /// Whoever runs one that a part prepared too long ago is in the way of
+    /// resolves that part: so a message is never past trying.
+    fn is_tried(&self, now: Deadline) -> bool {
+        match self.word {
+            Word::Answer(_) => !self.until.has_passed(now),
+            Word::Message(..) | Word::Pledge(_) => true,
+        }
+    }
 }
 
 /// The call that hands `outcalled` to the handler that awaits it in the
@@ -225,18 +286,90 @@ impl Handlers {
         let Some(due) = word.due() else {
             return;
         };
+        let weight = match &word {
+            Word::Answer(_) | Word::Message(..) => 0,
+            Word::Pledge(_) => word.content().len(),
+        };
         let owed = Owed {
             until,
             word,
+            drawn: None,
+            weight,
             handed: Handed::default(),
         };
         let _none = self.0.insert(due, owed);
     }
 
+    /// Gives `call` a random value at `now`, made of `drawn`, that of the height
+    /// where it asks, and owes it from then on until it ran with that: what tells
+    /// so, and how many bytes the shard is to keep for it anew. A call it gave
+    /// one before has that.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Undrawn`] where the height has no value, and [`Abort::Crowded`]
+    /// when the shard owes too many.
+    pub(super) fn pledge(
+        &mut self,
+        call: Call,
+        (drawn, now): (Option<[u8; 32]>, Deadline),
+    ) -> Result<(Pledge, usize), Abort> {
+        if let Some(given) = self.given(&call) {
+            return Ok((Pledge::new(given, None), 0));
+        }
+        let drawn = drawn.ok_or(Abort::Undrawn)?;
+        let pledge = call.pledging(drawn, now.after(PLEDGED));
+        let pledge = pledge.ok_or(Abort::Undrawn)?;
+        if let Some(owed) = Due::of(&call).and_then(|due| self.0.get_mut(&due)) {
+            owed.drawn = Some(pledge.value());
+            return Ok((pledge, 0));
+        }
+        let until = match call.cause() {
+            None => now.after(PLEDGED),
+            Some(Cause::Message(delivery)) => delivery.until(),
+            Some(_) => now.after(TRIES),
+        };
+        let word = Word::Pledge(Box::new(call.pledged(&pledge)));
+        let weight = word.content().len();
+        let pledged = self.0.values().map(|owed| owed.weight);
+        let (count, bytes) = pledged
+            .filter(|each| *each > 0)
+            .fold((0_usize, weight), |(count, bytes), each| {
+                (count.saturating_add(1), bytes.saturating_add(each))
+            });
+        if count >= MOST_PLEDGED || bytes > MOST_PLEDGED_BYTES {
+            return Err(Abort::Crowded);
+        }
+        self.keep(until, word);
+        Ok((pledge, weight))
+    }
+
+    /// The random value that the shard gave `call`, or another that the same
+    /// brought, and owes it with.
+    pub(super) fn given(&self, call: &Call) -> Option<[u8; 32]> {
+        let owed = self.0.get(&Due::of(call)?)?;
+        match &owed.word {
+            Word::Answer(_) | Word::Message(..) => owed.drawn,
+            Word::Pledge(pledged) => match pledged.draw()? {
+                Random::Given(value) => Some(value),
+                Random::Wanted => None,
+            },
+        }
+    }
+
+    /// Owes the calls that `other`, of a shard whose keys came here, gave values.
+    pub(super) fn join(&mut self, other: &Self) {
+        let pledged = other.0.iter();
+        let pledged = pledged.filter(|(_, owed)| matches!(owed.word, Word::Pledge(_)));
+        self.0
+            .extend(pledged.map(|(due, owed)| (*due, owed.clone())));
+    }
+
     /// Drops the answers no app of `kv` awaits any more: their handlers ran;
-    /// and the messages for keys that `here` holds no longer, which the shard
-    /// that does is brought.
-    pub(super) fn clear_but(&mut self, (here, kv): (&Shard, &FieldedState)) {
+    /// the messages for keys that `here` holds no longer, which the shard
+    /// that does is brought; and the calls given values that are for those, which
+    /// went there with them, that ran, or that may run no more at `now`.
+    pub(super) fn clear_but(&mut self, (here, kv): (&Shard, &FieldedState), now: Deadline) {
         if self.0.is_empty() {
             return;
         }
@@ -244,6 +377,9 @@ impl Handlers {
         self.0.retain(|_, owed| match &owed.word {
             Word::Answer(outcalled) => awaited.contains(&outcalled.id()),
             Word::Message(_, call) => here.keys().contains(&call.home()),
+            Word::Pledge(call) => {
+                here.keys().contains(&call.home()) && is_open((kv, now), call, owed.until)
+            }
         });
     }
 
@@ -285,15 +421,21 @@ impl Handlers {
     pub(super) fn answer(&self, id: OutcallId) -> Option<&Outcalled> {
         match &self.0.get(&Due::Answer(id))?.word {
             Word::Answer(outcalled) => Some(outcalled),
-            Word::Message(..) => None,
+            Word::Message(..) | Word::Pledge(_) => None,
         }
     }
 
     /// Whether `call` is what hands one of them, of an app of `kv`, what it is
-    /// owed.
+    /// owed, or asks for the random value to do so with.
     pub(super) fn owes(&self, kv: &FieldedState, call: &Call) -> bool {
         let owed = Due::of(call).and_then(|due| self.0.get(&due));
-        owed.and_then(|owed| owed.word.call(kv)).as_ref() == Some(call)
+        owed.and_then(|owed| owed.call(kv)).is_some_and(|owed| {
+            if call.awaits_draw() {
+                owed.drawing(call.draw()) == *call
+            } else {
+                owed == *call
+            }
+        })
     }
 
     /// The handlers of apps of `kv` for the member `sitting` to run at
@@ -303,15 +445,14 @@ impl Handlers {
         (kv, now): (&FieldedState, Deadline),
         sitting: Sitting<'_>,
     ) -> Vec<Handler> {
-        // Whoever runs one that a part prepared too long ago is in the way of
-        // resolves that part: so a message is never past trying.
-        let trying = self.0.iter().filter(|(_, owed)| match owed.word {
-            Word::Answer(_) => !owed.until.has_passed(now),
-            Word::Message(..) => true,
-        });
+        let trying = self.0.iter().filter(|(_, owed)| owed.is_tried(now));
         let turns = trying.filter_map(|(due, owed)| {
-            let turn = Turn::alone(due.place(sitting)?);
-            let call = owed.word.call(kv)?;
+            let ahead = match owed.word {
+                Word::Answer(_) | Word::Message(..) => 0,
+                Word::Pledge(_) => HEAD_START,
+            };
+            let turn = Turn::alone(due.place(sitting)?.saturating_add(ahead));
+            let call = owed.call(kv)?;
             Some(Handler {
                 due: *due,
                 call,
@@ -321,8 +462,8 @@ impl Handlers {
         turns.collect()
     }
 
-    /// Writes `count u32 | until u64*`. What they are owed goes apart, a chunk
-    /// each.
+    /// Writes `count u32 | (until u64 | 0 | 1 value [u8; 32])*`. What they are
+    /// owed goes apart, a chunk each.
     ///
     /// # Errors
     ///
@@ -331,6 +472,8 @@ impl Handlers {
         put_count(out, self.0.len())?;
         for owed in self.0.values() {
             out.extend_from_slice(&owed.until.nanos().to_le_bytes());
+            out.push(u8::from(owed.drawn.is_some()));
+            out.extend(owed.drawn.iter().flatten());
         }
         let owed = self.0.values_mut();
         Ok(owed
@@ -352,6 +495,11 @@ impl Handlers {
         let mut handlers = Self::new();
         for _ in 0..read_count(reader)? {
             let until = Deadline::from_nanos(reader.read()?);
+            let drawn = match reader.read::<u8>()? {
+                0 => None,
+                1 => Some(reader.read()?),
+                other => return Err(DecodeError::Tag(other)),
+            };
             let word = Word::read(chunks.next().ok_or(DecodeError::Truncated)?)?;
             let due = word.due().ok_or(DecodeError::Invalid)?;
             let last = handlers.0.last_key_value();
@@ -359,8 +507,21 @@ impl Handlers {
                 return Err(DecodeError::Invalid);
             }
             handlers.keep(until, word);
+            if let Some(owed) = handlers.0.get_mut(&due) {
+                owed.drawn = drawn;
+            }
         }
         Ok(handlers)
+    }
+}
+
+/// Whether `call`, which was given a value to run with until `until`, may run
+/// on `kv` at `now` still, or a part of it is prepared there.
+fn is_open((kv, now): (&FieldedState, Deadline), call: &Call, until: Deadline) -> bool {
+    match kv.comes_to(call) {
+        None => !until.has_passed(now),
+        Some(Outcome::Aborted(Abort::Held { .. })) => true,
+        Some(_) => false,
     }
 }
 

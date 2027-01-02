@@ -182,6 +182,11 @@ below are covered so far.
 | what a node tells of is at most 20 seconds behind what the committee vouches for | Test: [`a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts`](../crates/access/client/src/client/tests.rs) |
 | When the node cannot answer alone, the members agree after all. | Test: [`an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone`](../crates/access/client/src/direct/tests/queries.rs) |
 | A `cft` space has no such choice: the leader of a shard answers its reads alone. | Test: [`a_controller_installs_what_guards_no_machine`](../crates/meta/src/apps/controllers/tests.rs) |
+| Every replica draws the same, no two calls do, and nobody knows a value ahead | Test: [`whatever_is_lost_each_height_has_one_value_and_no_two_the_same`](../crates/replication/bft/src/dag/member/tests/draws.rs) |
+| the leader takes 32 bytes from its operating system for each call, and the log hands them to the other replicas. | Test: [`every_replica_gives_a_call_the_same_to_draw_from`](../crates/replication/raft/src/replica/cft/tests.rs) |
+| No `f` members can know it earlier, or choose it. | Model: [`agreed`](../specs/beacon/beacon.qnt); Model: [`unforeseen`](../specs/beacon/beacon.qnt) |
+| Whoever asked sees the value then, but cannot get another for the call, or stop it: if they do not go on, the members of that shard run it. | Model: [`kept`](../specs/ahead/ahead.qnt); Test: [`a_call_runs_with_the_value_it_was_given_and_no_other`](../crates/replication/bft/src/replica/rules/apps/handlers/tests/pledges.rs) |
+| the node that asks for it draws the value, and tells the members with the call | Test: [`a_call_that_only_reads_across_shards_draws_what_its_client_chose`](../crates/access/client/src/direct/tests/ahead.rs) |
 | A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Nothing that it writes applies before it is done. | Test: [`a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
@@ -248,6 +253,9 @@ below are covered so far.
 | which seals the older files with the new key | Test: [`a_new_key_takes_over_from_an_old_one`](../crates/node/src/args/archival/sealed.rs) |
 | The database keeps running when the archive fails. | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
 | it stands still when rounds fail or hang | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
+| nodes put the program that they run into the archive as well | Test: [`a_node_notes_every_hour_which_program_it_runs`](../crates/node/src/chores/archive/program.rs) |
+| Every release takes programs out, whichever put them there. | Test: [`a_program_comes_out_of_the_archive_that_another_release_wrote`](../crates/node/src/args/archival/program.rs) |
+| A program that no node runs any more stays as long as the moments do. The last one always stays. | Test: [`a_program_goes_once_it_was_not_used_for_long_unless_none_was_later`](../crates/disk/program/src/tests.rs) |
 | A restore starts a new space. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It is checked against the old charter, so nobody has to trust another member. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It should be the same for all. | Test: [`every_member_of_a_committee_goes_back_to_the_same_state`](../crates/node/tests/console/archive.rs) |

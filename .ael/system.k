@@ -161,6 +161,12 @@ ael.Component("release") {
     statement = "Which releases go together: the one rule by which nodes talk to each other, and read what another wrote. Files name the release they are of."
 }
 
+ael.Component("program") {
+    parent = ref.component("disk")
+    title = "Programs"
+    statement = "The programs that wrote files, kept beside them, so that whoever has the files has what reads them."
+}
+
 # --- State and replication --------------------------------------------------
 
 ael.Component("storage") {
@@ -581,6 +587,7 @@ impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")]
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("vault")) { owns = [impl.glob("crates/disk/vault/**")] }
 impl.Bind(ref.component("release")) { owns = [impl.glob("crates/disk/release/**")] }
+impl.Bind(ref.component("program")) { owns = [impl.glob("crates/disk/program/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
 impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }

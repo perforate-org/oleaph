@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use oleaph_beacon::Value;
+use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 use oleaph_data::{Format, unmarked};
 use oleaph_shard::{Applied, ShardState};
@@ -9,10 +11,11 @@ use oleaph_storage::{
 };
 
 use super::super::super::fixture::{
-    ANEW, apply, called, controlled, install, installed, proving, shop, side, sided, signed_for,
+    ANEW, DRAWS, apply, called, controlled, install, installed, proving, runs, shop, side, sided,
+    signed_for,
 };
 use crate::fixture::{Tick, caller, client, committee, tick, vouchers};
-use crate::order::Order;
+use crate::order::{Docket, Order};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::view::Time;
 
@@ -75,6 +78,36 @@ fn a_message_is_delivered_at_the_height_that_sent_it_and_its_reply_handed_on() {
     assert_eq!(ledger.errand(&committee()), None);
     asked(&mut another, 1, "tell", "shop");
     assert_eq!(another, ledger, "every member's");
+}
+
+#[test]
+fn a_timer_whose_handler_draws_waits_for_a_height_that_has_a_value() {
+    let mut ledger = controlled(Ledger::new(ShardState::default())).dealt(&vouchers());
+    let (app, body) = (shop(), DRAWS.to_vec());
+    let install = Command::Install(Install::App { app, body });
+    let _installed = ledger.apply(&tick(0, vec![install]), &vouchers());
+    asked(&mut ledger, 1, "later", "50");
+    let drawn = |on: &Ledger| {
+        let held = on.kv().get(b"app/shop/drawn").unwrap();
+        held.map(std::borrow::Cow::into_owned)
+    };
+    for millis in [50, 51] {
+        let before = runs("app/shop/note");
+        empty(&mut ledger, millis);
+        assert_eq!(
+            runs("app/shop/note"),
+            before.saturating_add(2),
+            "once before the height's commands, and once after them"
+        );
+        assert_eq!(drawn(&ledger), None);
+        assert!(ledger.errand(&committee()).is_some(), "it waits");
+    }
+    let value = Value::decode(&mut Reader::new(&[9; 32])).unwrap();
+    let ask = Docket::new(Order::Ask.encode());
+    let settled = ledger.run(Time::new(52_000_000), [&ask], &vouchers(), Some(value));
+    assert_eq!(settled.unwrap(), [Settled::Ticked]);
+    assert_eq!(drawn(&ledger), Some(vec![9; 32]));
+    assert_eq!(ledger.errand(&committee()), None);
 }
 
 #[test]

@@ -2,6 +2,9 @@
 //!
 //! ```text
 //! order = 0 | moment u64 | command   a client's command
+//!       | 4 | moment u64 | drawn [32] | command
+//!                                    one that may draw random values, and
+//!                                    what they are made of
 //!       | 1 | moment u64 | members | split
 //!                                    a split of the shard, and the
 //!                                    members the new shard starts with
@@ -16,9 +19,9 @@ use oleaph_cft::Members;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_levels::{Course, Level};
 use oleaph_shard::Split;
-use oleaph_storage::{Command, Deadline};
+use oleaph_storage::{Chance, Command, Deadline};
 
-use crate::proposal::{Body, Proposal};
+use crate::proposal::{Kind, Proposal};
 use crate::types::{NodeId, Peer};
 
 const COMMAND: u8 = 0;
@@ -26,6 +29,7 @@ const SPLIT: u8 = 1;
 const MEET: u8 = 2;
 const PLEDGE: u8 = 3;
 const COURSE: u8 = 4;
+const DRAWING: u8 = 5;
 
 /// One command of a shard's log, as its leader puts it there: replicas read
 /// it back as [`Logged`].
@@ -61,21 +65,22 @@ impl Order {
         let mut out = Vec::new();
         match self {
             Self::Command(proposal) => {
-                out.reserve_exact(proposal.body().len().saturating_add(1));
-                let Body::Command(..) = proposal.body() else {
-                    return Err(mismatched());
-                };
-                out.push(COMMAND);
-                proposal.body().put(&mut out);
+                out.reserve_exact(proposal.len().saturating_add(1));
+                out.push(match proposal.kind() {
+                    Kind::Command => COMMAND,
+                    Kind::Drawing => DRAWING,
+                    Kind::Split => return Err(mismatched()),
+                });
+                proposal.put(&mut out);
             }
             Self::Split(moment, proposal, members) => {
-                let Body::Split(..) = proposal.body() else {
+                if proposal.kind() != Kind::Split {
                     return Err(mismatched());
-                };
+                }
                 out.push(SPLIT);
                 out.extend_from_slice(&moment.nanos().to_le_bytes());
                 members.encode(&mut out)?;
-                proposal.body().put(&mut out);
+                proposal.put(&mut out);
             }
             Self::Meet(id, peer) => {
                 out.push(MEET);
@@ -97,7 +102,8 @@ impl Order {
     /// The moment the command `encoded` holds is stamped with, when it is
     /// one for the keys, without decoding it.
     pub(crate) fn moment(encoded: &[u8]) -> Option<Deadline> {
-        let command = encoded.strip_prefix(&[COMMAND])?;
+        let command = encoded.strip_prefix(&[COMMAND]);
+        let command = command.or_else(|| encoded.strip_prefix(&[DRAWING]))?;
         Reader::new(command).read().ok().map(Deadline::from_nanos)
     }
 
@@ -113,9 +119,9 @@ impl Order {
 /// An order as a replica reads it from its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Logged {
-    /// A client's command for the keys, and the moment its leader stamped
-    /// it with.
-    Command(Deadline, Command),
+    /// A client's command for the keys, the moment its leader stamped it with,
+    /// and what the random values that it draws are made of.
+    Command(Deadline, Chance, Command),
     /// A split of the shard, the moment its leader stamped it with, and
     /// the members the new shard starts with.
     Split(Deadline, Split, Members),
@@ -144,11 +150,12 @@ impl Logged {
         let order = match tag {
             COMMAND => {
                 let moment = Deadline::from_nanos(reader.read()?);
-                return match Command::decode(level, reader.rest()) {
-                    Ok(command) => Ok(Self::Command(moment, command)),
-                    Err(DecodeError::Level(_)) => Ok(Self::Foreign),
-                    Err(error) => Err(error),
-                };
+                return Self::command(level, (moment, Chance::Missing), reader.rest());
+            }
+            DRAWING => {
+                let moment = Deadline::from_nanos(reader.read()?);
+                let chance = Chance::Drawn(reader.read()?);
+                return Self::command(level, (moment, chance), reader.rest());
             }
             SPLIT => {
                 let moment = Deadline::from_nanos(reader.read()?);
@@ -165,6 +172,20 @@ impl Logged {
         };
         reader.finish()?;
         Ok(order)
+    }
+
+    /// The command of a client that `encoded` holds, with the moment of
+    /// its leader and what it draws of.
+    fn command(
+        level: Level,
+        (moment, chance): (Deadline, Chance),
+        encoded: &[u8],
+    ) -> Result<Self, DecodeError> {
+        match Command::decode(level, encoded) {
+            Ok(command) => Ok(Self::Command(moment, chance, command)),
+            Err(DecodeError::Level(_)) => Ok(Self::Foreign),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -184,10 +205,11 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_levels::{Course, Level, Release, Step};
     use oleaph_shard::{Epoch, ShardId, Split};
-    use oleaph_storage::{Command, Deadline, WriteBatch};
+    use oleaph_storage::{Chance, Command, Deadline, WriteBatch};
 
     use super::{Logged, Order};
     use crate::proposal::Proposal;
+    use crate::replica::cft::machine::herald::testing::say;
     use crate::types::NodeId;
     use crate::types::testing::peer;
 
@@ -212,6 +234,17 @@ mod tests {
         Members::new(voters, [NodeId::new(4)].into())
     }
 
+    /// The order of a call of an app, with what its random values are made of.
+    fn drawing() -> (Order, Logged) {
+        let moment = Deadline::from_millis(8);
+        let proposal = Proposal::new(say("draw"), moment).unwrap();
+        let mut bytes = Vec::new();
+        proposal.put(&mut bytes);
+        let drawn = bytes[8..40].try_into().unwrap();
+        let logged = Logged::Command(moment, Chance::Drawn(drawn), say("draw"));
+        (Order::Command(proposal), logged)
+    }
+
     fn raised() -> Course {
         Course::first(Release::OURS).then(Step::Raise).unwrap()
     }
@@ -222,8 +255,9 @@ mod tests {
         vec![
             (
                 Order::Command(command()),
-                Logged::Command(Deadline::from_millis(7), put()),
+                Logged::Command(Deadline::from_millis(7), Chance::Missing, put()),
             ),
+            drawing(),
             (
                 Order::Split(moment, split(), members()),
                 Logged::Split(moment, at_m(), members()),
@@ -250,6 +284,12 @@ mod tests {
                 "{bytes:?}"
             );
         }
+    }
+
+    #[test]
+    fn no_two_calls_of_an_app_draw_from_the_same() {
+        let [first, second] = [drawing().1, drawing().1];
+        assert_ne!(first, second);
     }
 
     #[test]

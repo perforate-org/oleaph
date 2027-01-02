@@ -22,6 +22,7 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_logs::RequestId;
 
+use super::daemon::DaemonCall;
 use super::{Handing, put_each, read_each};
 use crate::across::Deadline;
 use crate::command::app::AppName;
@@ -145,6 +146,19 @@ impl MessageId {
     }
 }
 
+/// What names the call of a daemon's program, as no message that somebody
+/// sends is named.
+impl TryFrom<&DaemonCall> for MessageId {
+    type Error = Error;
+
+    fn try_from(call: &DaemonCall) -> Result<Self> {
+        let mut named = Vec::new();
+        call.encode(&mut named)?;
+        let named = blake3::derive_key(OF_DAEMON, &named);
+        Ok(Delivery::of(&named, Deadline::ZERO).id())
+    }
+}
+
 /// The number of the request that delivers the message, which is the same
 /// wherever it is made of the id.
 impl From<MessageId> for RequestId {
@@ -158,6 +172,15 @@ impl From<MessageId> for RequestId {
 pub struct Delivery {
     id: MessageId,
     until: Deadline,
+}
+
+/// The delivery, until that moment, of the call that was given this random
+/// value and has nothing else to tell it from others: no message that
+/// somebody sends is named so.
+impl From<([u8; 32], Deadline)> for Delivery {
+    fn from((value, until): ([u8; 32], Deadline)) -> Self {
+        Self::of(&blake3::derive_key(KNOWN, &value), until)
+    }
 }
 
 impl Delivery {
@@ -305,6 +328,12 @@ impl Took {
 /// The context that the id of a message [`Delivery::of`] names is
 /// derived in.
 const NAMED: &str = "oleaph 2026-12 named message";
+
+/// The context that what names a call by its random value is derived in.
+const KNOWN: &str = "oleaph 2027-01 what names a call by its draw";
+
+/// The context that what names a daemon's call is derived in.
+const OF_DAEMON: &str = "oleaph 2027-01 what names a call of a daemon";
 
 /// The tag of no delivery.
 const NONE: u8 = 0;

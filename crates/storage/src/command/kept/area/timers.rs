@@ -72,7 +72,9 @@ impl Task {
         let unanswered = match (sent.outcall().request(), sent.outcall().mail()) {
             (Some(_web), _) => Unanswered::TimedOut,
             (None, Some(_mail)) => Unanswered::Unknown,
-            (None, None) => return Ok(Self::Hand(letter(sent))),
+            (None, None) if reader.remaining() == 0 => return Ok(Self::Hand(letter(sent))),
+            // A message, whose reply its handler could not be told at once.
+            (None, None) => Unanswered::Unknown,
         };
         let letter = letter(sent);
         let outcalled = if reader.remaining() == 0 {
@@ -96,6 +98,19 @@ impl Letter {
     /// The call of its handler, told that it came to `outcalled`.
     fn handed(self, outcalled: &Outcalled) -> Command {
         Command::Call(Call::handed(outcalled, &self.sent).within(self.area))
+    }
+
+    /// What has the shard tell its handler at `at` that the app it went to
+    /// replied `reply`, as it could not yet.
+    ///
+    /// # Errors
+    ///
+    /// When the two are too long to write down.
+    pub fn told_later(self, reply: Replied, at: Deadline) -> Result<WriteBatch> {
+        let mut value = Vec::new();
+        self.sent.encode(&mut value)?;
+        Outcalled::replied(self.id, reply).encode(&mut value)?;
+        Ok(WriteBatch::new().put(Timers::of(&self.area).key(at, self.id), value))
     }
 
     /// The call of its handler, told that the app it went to replied `reply`.

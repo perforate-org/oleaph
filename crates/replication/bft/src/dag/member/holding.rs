@@ -107,7 +107,7 @@ impl Holding {
         let adopted = ahead.map(|ahead| runner.adopt(ahead)).transpose()?;
         let came = match adopted.flatten() {
             Some(settled) => (By::Copy, settled),
-            None => (By::Ledger, runner.pass(due.load())?),
+            None => (By::Ledger, runner.pass(&due)?),
         };
         ran(came.0, &runner);
         stood.announce(runner.ledger(), &self.watches);

@@ -72,6 +72,7 @@ oleaph-deploy = { path = "crates/procedures/deploy" }
 oleaph-link = { path = "crates/procedures/link" }
 oleaph-makings = { path = "crates/procedures/makings" }
 oleaph-keeper = { path = "crates/replication/keeper" }
+oleaph-program = { path = "crates/disk/program" }
 oleaph-release = { path = "crates/disk/release" }
 oleaph-vault = { path = "crates/disk/vault" }
 oleaph-storage = { path = "crates/storage" }
@@ -79,6 +80,7 @@ oleaph-shard = { path = "crates/shard" }
 oleaph-feed = { path = "crates/shard/feed" }
 oleaph-watches = { path = "crates/shard/watches" }
 oleaph-consensus = { path = "crates/consensus" }
+oleaph-beacon = { path = "crates/replication/beacon" }
 oleaph-bft = { path = "crates/replication/bft" }
 oleaph-cft = { path = "crates/replication/cft" }
 oleaph-client = { path = "crates/access/client" }

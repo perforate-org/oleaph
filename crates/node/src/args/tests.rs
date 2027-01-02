@@ -1442,6 +1442,13 @@ fn a_recovery_key_is_made_and_used() {
         ),
         ("recovery r --archive-seal s --split 1/3", misread),
         ("recovery r x", UsageError::Option("x".to_owned())),
+        ("program", UsageError::Missing("program")),
+        ("program a --to", UsageError::Missing("--to")),
+        (
+            "program a --sha256 0",
+            UsageError::Without("--sha256", "--to"),
+        ),
+        ("program a x", UsageError::Option("x".to_owned())),
         ("recover", UsageError::Missing("recover")),
         ("recover a --to s", UsageError::Missing("--recovery")),
         ("recover a --recovery r", UsageError::Missing("--to")),

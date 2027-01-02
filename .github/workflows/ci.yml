@@ -465,8 +465,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo install --locked deslop-please@0.3.0
-      - run: deslop-please
+      - run: cargo install --locked deslop-please@0.4.0
+      - run: |
+          deslop-please --allow .deslop-please.allow || {
+            echo "::error::Mend what it found in the code: give what is repeated a name where its meaning belongs, and call that. Add nothing to .deslop-please.allow, which lists older code only."
+            exit 1
+          }
 
   # The merge queue looks for the smells alone, such as code that two pull
   # requests each add. The other checks look at one file at a time.
@@ -482,11 +486,17 @@ jobs:
         run: rustup toolchain install
       - name: Install qlty
         run: |
-          # The network may fail the script, or what it downloads, once.
-          for pause in 5 20 60 0; do
-            if curl -fsSL https://qlty.sh | bash; then break; fi
-            sleep "$pause"
-          done
+          # A version that we choose, as every other tool's: it brings the
+          # versions of the tools it starts, and a new one of any may find more
+          # in code that nobody changed.
+          name=qlty-x86_64-unknown-linux-gnu
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --retry-all-errors -o "$name.tar.xz" \
+            "https://github.com/qltysh/qlty/releases/download/v0.683.0/$name.tar.xz"
+          echo "fb64769c3df812c6489f1d71712f7848f3f5bf096d3c3d7a2055d402d60e0824  $name.tar.xz" \
+            | sha256sum --check
+          mkdir -p "$HOME/.qlty/bin"
+          tar -xJf "$name.tar.xz" -C "$HOME/.qlty/bin" --strip-components=1 "$name/qlty"
           "$HOME/.qlty/bin/qlty" --version
           echo "$HOME/.qlty/bin" >> "$GITHUB_PATH"
       # It installs its tools beside one another and starts each once written.

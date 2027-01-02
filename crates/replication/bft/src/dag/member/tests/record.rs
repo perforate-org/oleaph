@@ -21,7 +21,7 @@ use crate::dag::{
     Stretch, Trailed, Unfounded, Weight,
 };
 use crate::fixture::{change_to, ingress, order, vouchers};
-use crate::order::Order;
+use crate::order::{Docket, Order};
 use crate::rejection::Rejection;
 use crate::replica::{Bygone, Keys, Ledger, Settled, Tenant, moment};
 use crate::view::{Epoch, Time};
@@ -59,25 +59,49 @@ fn replay(ledger: Ledger) -> Replay {
     Replay::new(ledger, Lineage::new(vouchers()))
 }
 
-#[test]
-fn a_record_gives_each_state_the_committee_signed() {
-    let mut table = Table::of(keeping);
-    write(&mut table, 7);
-    let record = record(&table, 1);
+/// Plays what the member at `seat` told of its heights, and says which of
+/// them a certificate shows.
+fn play(table: &Table, seat: usize) -> (Replay, Vec<Height>) {
     let mut replay = replay(keeping());
-    let mut shown = 0;
-    for passed in &record {
+    let mut shown = Vec::new();
+    for passed in &record(table, seat) {
         replay.pass(passed).unwrap();
         let of = |word: &&Certificate| word.applied().height() == passed.height();
         if let Some(word) = table.words.iter().find(of) {
             replay.show(word).unwrap();
-            shown += 1;
+            shown.push(passed.height());
         }
     }
-    assert!(shown >= 2, "{shown}");
+    (replay, shown)
+}
+
+#[test]
+fn a_record_gives_each_state_the_committee_signed() {
+    let mut table = Table::of(keeping);
+    write(&mut table, 7);
+    let (replay, shown) = play(&table, 1);
+    assert!(shown.len() >= 2, "{shown:?}");
     assert_eq!(replay.ledger().height(), Height::new(7));
     let own = table.members[0].holding().ledger().attested();
     assert_eq!(replay.ledger().attested(), own);
+}
+
+#[test]
+fn a_record_plays_heights_that_had_a_random_value() {
+    let mut table = Table::of(keeping);
+    table.submit(0, Order::Ask.encode());
+    table.carry();
+    table.say();
+    for nonce in 1..=2 {
+        let asking = Docket::new(put(nonce, "a", &[nonce])).asking();
+        table.submit(0, asking.as_bytes().to_vec());
+        table.carry();
+    }
+    let drew = table.settled[0].iter().filter(|one| one.value.is_some());
+    assert_eq!(drew.count(), 2);
+    let (replay, shown) = play(&table, 0);
+    assert!(shown.len() >= 2, "{shown:?}");
+    assert_eq!(replay.ledger().height(), table.ledger(0).0);
 }
 
 /// The state the member at seat 0 settled on, and the heights after it.
