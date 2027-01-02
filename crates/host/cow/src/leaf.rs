@@ -371,7 +371,45 @@ fn alike(one: &[u8], other: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Leaf, MOST};
+    use super::{BESIDE, HEAD, Leaf, MOST, Pack, Parts, Weight};
+    use crate::Weigh;
+
+    /// As many zeros.
+    #[derive(Clone)]
+    struct Zeros(Vec<u8>);
+
+    impl Weigh for Zeros {
+        fn weight(&self, _key: &[u8]) -> Weight {
+            Weight::default()
+        }
+    }
+
+    impl Pack for Zeros {
+        fn pack(&self) -> Option<Parts<'_>> {
+            Some(([0; HEAD], &self.0))
+        }
+
+        fn unpack((_, rest): Parts<'_>) -> Self {
+            Self(rest.to_vec())
+        }
+
+        fn weight_of(_parts: Parts<'_>, _key: &[u8]) -> Weight {
+            Weight::default()
+        }
+    }
+
+    #[test]
+    fn a_short_value_lies_in_its_leaf_and_a_longer_one_apart() {
+        let mut leaf = Leaf::new();
+        for (at, len) in [0, BESIDE, BESIDE + 1].into_iter().enumerate() {
+            leaf.insert(at, &[u8::try_from(at).expect("few")], Zeros(vec![0; len]));
+        }
+        assert_eq!(leaf.apart.len(), 1);
+        for (at, len) in [0, BESIDE, BESIDE + 1].into_iter().enumerate().rev() {
+            let value = leaf.remove(at).expect("it holds one there");
+            assert_eq!(value.0.len(), len);
+        }
+    }
 
     #[test]
     fn a_leaf_splits_after_the_last_key_of_its_kind() {
