@@ -371,6 +371,11 @@ impl Apps {
         self.handlers.recalled(kv, call)
     }
 
+    /// As [`Handlers::holder`].
+    pub(crate) fn holder(&self, call: &Call) -> Option<(TxnId, Deadline)> {
+        self.handlers.holder(call)
+    }
+
     /// As [`Handlers::goes_on`].
     pub(crate) fn goes_on(&self, call: &Call, txn: TxnId) -> bool {
         self.handlers.goes_on(call, txn)

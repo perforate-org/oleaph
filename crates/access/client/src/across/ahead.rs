@@ -2,6 +2,7 @@
 //! members of one of them, and prepared by each shard from what the call
 //! read ([`Claim`]).
 
+mod awaiting;
 mod passing;
 
 use std::sync::Arc;
@@ -9,16 +10,17 @@ use std::sync::Arc;
 use futures_util::future::join;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Chance, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
-    Settling, Spans, Version, Wanted,
+    Abort, Access, Ahead, Chance, Claim, Command, Deadline, Kept, Metered, Primary, Scout,
+    Settling, Spans, TxnId, Version, Wanted,
 };
 
 use self::passing::{locked, pass};
 use super::telling::caught_up;
 use super::{
-    Across, Coordinator, Ending, MOST_RUNS, Outgoing, Placed, Touched, Transacted, Turn, lock_ttl,
+    Across, Coordinator, Ending, MOST_RUNS, Outgoing, Placed, Plan, Touched, Transacted, Turn,
+    lock_ttl,
 };
-use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
+use crate::remote::{Call, Came as At, Rehearsal, Rehearse, Rehearsed, Reply};
 use crate::shards::results::{Finds, Results};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
@@ -86,41 +88,47 @@ pub(crate) async fn run<S: Shards>(
             },
         });
     }
-    let chance = chance_for(call)?;
-    let asked = (space, (call, chance), settling);
-    let shards = coordinator.shards;
+    let asked = Asked {
+        space,
+        call,
+        chance: chance_for(call)?,
+        settling,
+    };
     // What this client changed itself is in its way no longer then.
-    caught_up(shards, |_, changed| changed.meets_call(call)).await;
-    // Boxed, as is what follows a lock: every call's future would hold room
-    // for them.
-    let locks = Box::pin(locked(shards, space, call.spans().collect()));
-    let (mut ran, mut locks) = join(rehearsed(coordinator, asked), locks).await;
-    if let Ok(Ok(ran)) = &ran {
-        locks.retain(|(_, key, _)| ran.touches(key));
-    }
-    if !locks.is_empty() {
-        Box::pin(pass(shards, space, locks)).await;
-        ran = Box::pin(rehearsed(coordinator, asked)).await;
-    }
-    let Ran {
-        touched,
-        now,
-        rehearsal,
-    } = match ran? {
+    caught_up(coordinator.shards, |_, changed| changed.meets_call(call)).await;
+    let ran = match passing(coordinator, asked, None).await? {
         Ok(ran) => ran,
         Err(abort) => return Ok(Err(abort)),
     };
-    let written = rehearsal.written().to_vec();
-    let (release, came, read) = rehearsal.into_parts();
-    let ending = claim(
-        coordinator,
-        touched,
-        (space, call.clone()),
-        (release, now, chance),
-        (read, written),
-    )
-    .await;
-    Ok(Ok(Came::Ended(came, ending)))
+    let ended = match ran.rehearsal.came() {
+        // One that may run twice would ask for the same twice.
+        At::Looks | At::Pays if call.cause().is_none() => return Ok(Err(Abort::Wanting)),
+        At::Ended(came) if ran.rehearsal.answers().is_none() => came.clone(),
+        At::Ended(_) | At::Looks | At::Pays => {
+            return Box::pin(awaiting::go_on(coordinator, asked, ran)).await;
+        }
+    };
+    let changed = ran.changed();
+    let Some(key) = ran.primary() else {
+        return Ok(Ok(Came::Ended(ended, NOTHING)));
+    };
+    let plan = plan(coordinator, &ran, (space, key));
+    let leads = call.is_by_shard();
+    let ending = match (plan, leads) {
+        (None, _) => NOTHING,
+        (Some(plan), leads) => {
+            let home = leads.then(|| ran.holder(&call.home())).flatten();
+            match (ran.prepares(asked, &plan), home) {
+                (Some(prepares), Some(home)) => {
+                    let prepares = (home, prepares);
+                    coordinator.carry_out_after(plan, prepares, changed).await
+                }
+                (Some(prepares), None) => coordinator.carry_out(plan, prepares, changed).await,
+                (None, _) => Ending::Out(Transacted::Rejected),
+            }
+        }
+    };
+    Ok(Ok(Came::Ended(ended, ending)))
 }
 
 /// What a call that ran ahead came to.
@@ -151,9 +159,22 @@ pub(crate) enum Place<'shelf> {
     Home,
 }
 
+/// How a transaction comes out that touched no shard.
+const NOTHING: Ending = Ending::Out(Transacted::Committed(Version::ZERO));
+
+/// A call that is run ahead at the members of a shard.
+#[derive(Debug, Clone, Copy)]
+struct Asked<'call> {
+    space: SpaceId,
+    call: &'call oleaph_storage::Call,
+    /// What it draws of.
+    chance: Chance,
+    settling: Settling,
+}
+
 /// A call that ran ahead.
 struct Ran {
-    /// The shards it touched.
+    /// The shards it touched, in the order of their keys.
     touched: Vec<Touched>,
     /// The moment it was told that it is.
     now: Deadline,
@@ -166,18 +187,96 @@ impl Ran {
         let written = self.rehearsal.written();
         self.rehearsal.read().has_read(key) || written.iter().any(|written| written == key)
     }
+
+    fn changed(&self) -> Changed {
+        Changed::from_iter(self.rehearsal.written().to_vec())
+    }
+
+    /// The shard it touched that holds `key`.
+    fn holder(&self, key: &[u8]) -> Option<ShardId> {
+        let mut touched = self.touched.iter();
+        let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(key))?;
+        Some(*id)
+    }
+
+    /// The key where its transaction is decided, if it touched any: the first it
+    /// wrote, or else the first of the first shard.
+    fn primary(&self) -> Option<Vec<u8>> {
+        let first = || Some(self.touched.first()?.1.shard.start().to_vec());
+        self.rehearsal.written().first().cloned().or_else(first)
+    }
+
+    /// What each shard is sent to prepare for the turn of `plan`, which ran as
+    /// `asked`: every one finds its own part. `None` when it is too large.
+    fn prepares(&self, asked: Asked<'_>, plan: &Plan) -> Option<Vec<Outgoing>> {
+        let shards: Vec<(Spans, Version)> = self
+            .touched
+            .iter()
+            .map(|(_, part)| (part.shard.keys().clone(), part.draft.read_at()))
+            .collect();
+        let call = match self.rehearsal.answers() {
+            Some(answers) => asked.call.clone().hearing(answers.clone()),
+            None => asked.call.clone().unanswered(),
+        };
+        let (release, _came, read) = self.rehearsal.clone().into_parts();
+        let claim = Claim::new((asked.space, call), (release, self.now), read, shards)?;
+        let claim = claim.drawing_from(asked.chance).at_turn(plan.turn);
+        let prepares = self.touched.iter().enumerate().map(|(place, (id, _))| {
+            let ahead = Ahead::new(plan.txn(), claim.clone(), place)?;
+            let command = Command::Ahead(Box::new(ahead)).encode().ok()?;
+            Some((*id, command.into_command()))
+        });
+        prepares.collect()
+    }
 }
 
-/// Runs `call`, of `space`, ahead in a transaction of its own: what it
+/// A new transaction of what `ran`, decided at `key` of `space`, if a shard it
+/// touched holds that.
+fn plan<S: Shards>(
+    coordinator: Coordinator<'_, S>,
+    ran: &Ran,
+    (space, key): (SpaceId, Vec<u8>),
+) -> Option<Plan> {
+    let shard = ran.holder(&key)?;
+    let (_, first) = ran.touched.first()?;
+    let ttl = lock_ttl(first.assurance);
+    Some(coordinator.plan(shard, Primary::new(space, key), ttl))
+}
+
+/// Runs what is `asked` ahead, once those are gone by that are in its way: all
+/// but `own`, its transaction, if it has one already.
+async fn passing<S: Shards>(
+    coordinator: Coordinator<'_, S>,
+    asked: Asked<'_>,
+    own: Option<TxnId>,
+) -> Result<Result<Ran, Abort>, Error> {
+    let (shards, space) = (coordinator.shards, asked.space);
+    // Boxed, as is what follows a lock: every call's future would hold room
+    // for them.
+    let locks = Box::pin(locked(shards, space, asked.call.spans().collect()));
+    let (ran, mut locks) = join(rehearsed(coordinator, asked), locks).await;
+    locks.retain(|(_, key, lock)| {
+        let touches = ran.as_ref().ok().and_then(|ran| ran.as_ref().ok());
+        Some(lock.id()) != own && touches.is_none_or(|ran| ran.touches(key))
+    });
+    if locks.is_empty() {
+        return ran;
+    }
+    Box::pin(pass(shards, space, locks)).await;
+    Box::pin(rehearsed(coordinator, asked)).await
+}
+
+/// Runs what is `asked` ahead in a transaction of its own: what it
 /// came to, or why it could not run.
 async fn rehearsed<S: Shards>(
     coordinator: Coordinator<'_, S>,
-    (space, (call, chance), settling): (SpaceId, (&oleaph_storage::Call, Chance), Settling),
+    asked: Asked<'_>,
 ) -> Result<Result<Ran, Abort>, Error> {
-    let mut txn = coordinator.begin_for((space, call), None).await;
+    let call = (asked.space, asked.call);
+    let mut txn = coordinator.begin_for(call, None).await;
     let now = coordinator.shards.now();
-    let read = ((now, chance), Scout::new(settling));
-    let rehearsal = rehearse(coordinator, &mut txn, (space, call), read).await?;
+    let read = ((now, asked.chance), Scout::new(asked.settling));
+    let rehearsal = rehearse(coordinator, &mut txn, call, read).await?;
     Ok(rehearsal.map(|rehearsal| Ran {
         touched: txn.into_touched(),
         now,
@@ -230,70 +329,6 @@ async fn touch<S: Shards>(
         let _part = txn.part(space, key).await?;
     }
     Ok(())
-}
-
-/// Commits a transaction that touched the shards of `touched`, in the
-/// order of their keys, as `call`, which ran as `ran` says on `read`, and
-/// wrote `written` first, if anything: every shard finds its own part.
-async fn claim<S: Shards>(
-    coordinator: Coordinator<'_, S>,
-    touched: Vec<Touched>,
-    call: (SpaceId, oleaph_storage::Call),
-    (release, now, chance): (Release, Deadline, Chance),
-    (read, written): (Scout, Vec<Vec<u8>>),
-) -> Ending {
-    let space = call.0;
-    let shards: Vec<(Spans, Version)> = touched
-        .iter()
-        .map(|(_, part)| (part.shard.keys().clone(), part.draft.read_at()))
-        .collect();
-    let decided = touched.iter().find(|(_, part)| {
-        let holds = |key: &Vec<u8>| part.shard.keys().contains(key);
-        written.first().is_none_or(holds)
-    });
-    let Some((primary_shard, first)) = decided else {
-        return Ending::Out(Transacted::Committed(Version::ZERO));
-    };
-    let key = written.first().cloned();
-    let key = key.unwrap_or_else(|| first.shard.start().to_vec());
-    let ttl = lock_ttl(first.assurance);
-    let plan = coordinator.plan(*primary_shard, Primary::new(space, key), ttl);
-    let Some(claim) = Claim::new(call, (release, now), read, shards) else {
-        return Ending::Out(Transacted::Rejected);
-    };
-    let claim = claim.drawing_from(chance);
-    let leads = awaiting(claim.call(), &touched);
-    let prepares = touched
-        .into_iter()
-        .enumerate()
-        .map(|(place, (id, _))| {
-            let ahead = Ahead::new(plan.txn(), claim.clone(), place)?;
-            let command = Command::Ahead(Box::new(ahead)).encode().ok()?;
-            Some((id, command.into_command()))
-        })
-        .collect::<Option<Vec<Outgoing>>>();
-    let changed = Changed::from_iter(written);
-    match (prepares, leads) {
-        (Some(prepares), Some(leads)) => {
-            let prepares = (leads, prepares);
-            coordinator.carry_out_after(plan, prepares, changed).await
-        }
-        (Some(prepares), None) => coordinator.carry_out(plan, prepares, changed).await,
-        (None, _) => Ending::Out(Transacted::Rejected),
-    }
-}
-
-/// The shard of `touched` that holds the first key of `call`, if a shard makes
-/// the call itself, of an answer or a message: it alone knows that, and the
-/// others prepare their parts once shown that it did.
-fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId> {
-    if !call.is_by_shard() {
-        return None;
-    }
-    let home = call.home();
-    let mut touched = touched.iter();
-    let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
-    Some(*id)
 }
 
 /// What `call` draws random values of where whoever asks it chooses that.

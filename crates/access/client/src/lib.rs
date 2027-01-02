@@ -53,8 +53,8 @@ pub use oleaph_storage::{Hit, MOST_HITS};
 #[cfg(feature = "json")]
 pub use remote::json;
 pub use remote::{
-    ASKED_PASSAGES, Answered, Applied, AsOf, Ask, Asking, Call, Changes, Chosen, Chunk, ChunkName,
-    Depth, Faced, Findings, Fit, Fits, Grasp, Hearing, Heed, Holding, Indexed, Indexing,
+    ASKED_PASSAGES, Answered, Applied, AsOf, Ask, Asking, Call, Came, Changes, Chosen, Chunk,
+    ChunkName, Depth, Faced, Findings, Fit, Fits, Grasp, Hearing, Heed, Holding, Indexed, Indexing,
     JUDGE_PATIENCE, Judging, Kept, Known, Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST,
     MOST_LEFT, MOST_PROCEDURES, MOST_RANKED, MailPlace, Mind, ModelDigest, Moved, Moving,
     NotAChunkName, NotAPart, Noted, Part, Parted, Parting, Piece, Place, Placed, Procedure,

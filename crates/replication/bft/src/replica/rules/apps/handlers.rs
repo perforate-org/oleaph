@@ -429,6 +429,12 @@ impl Handlers {
         self.heard(call).is_some_and(|heard| heard.is_of(txn))
     }
 
+    /// The transaction that held the keys of `call` as it was answered, if one did,
+    /// and until when nobody lets go of them.
+    pub(super) fn holder(&self, call: &Call) -> Option<(TxnId, Deadline)> {
+        self.heard(call)?.holder()
+    }
+
     /// Whether `txn` holds the keys of a call at `now` that was answered a short
     /// while ago.
     pub(super) fn holds(&self, txn: TxnId, now: Deadline) -> bool {

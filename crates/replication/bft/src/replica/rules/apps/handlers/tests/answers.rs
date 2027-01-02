@@ -1,5 +1,7 @@
 //! Calls across shards that await the answers to requests to the web.
 
+use std::time::Duration;
+
 use oleaph_consensus::NodeId;
 use oleaph_storage::{
     Call, Claim, Digest, Moments, Random, Response, Scout, SpaceId, TxnId, Version,
@@ -276,6 +278,9 @@ fn who_told_a_shard_to_pay_hears_of_the_answer() {
         format!("{again:?}").contains("Answered"),
         "its receipt: {again:?}"
     );
+    // So is one who tells it once more.
+    assert_eq!(pair.commits(TXN), aborted(Abort::Answered));
+    assert_eq!(pair.questions(), [], "it pays once");
 }
 
 #[test]
@@ -304,6 +309,14 @@ fn a_while_after_an_answer_the_keys_are_let_go_of_and_the_answer_is_kept() {
     let (mut pair, answered) = Pair::paid(PAYS);
     let came = pair.at;
     assert_eq!(pair.aborts(TXN), in_the_way());
+    let another = pair.part(0, &answered, (TxnId::new(8), 0));
+    let Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Held { by, deadline, .. }))) =
+        pair.tells(0, &another, &[])
+    else {
+        panic!("another transaction of the same call took its place");
+    };
+    let until = Deadline::from_millis(came).after(Duration::from_secs(10));
+    assert!(by == TXN && deadline <= until, "{by:?} until {deadline:?}");
     pair.at = came.checked_add(9_990).unwrap();
     assert_eq!(pair.aborts(TXN), in_the_way());
     pair.at = came.checked_add(10_000).unwrap();

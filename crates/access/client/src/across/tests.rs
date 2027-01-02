@@ -410,7 +410,7 @@ fn a_committee_is_shown_what_a_decision_stands_on() {
     assert_eq!(
         *shards.proved.lock(),
         [
-            (second, Progress::Prepared),
+            (second, Progress::Turn(0)),
             (ShardId::FIRST, Progress::Decided),
         ],
         "the part to the primary, then the decision to the part"

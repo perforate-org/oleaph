@@ -163,8 +163,18 @@ pub(crate) async fn decide(
     decide: Decide,
     witnesses: &[ShardId],
 ) -> Option<Decided> {
+    told(shards, (shard, decide, witnesses), Progress::Prepared).await
+}
+
+/// [`decide`], where each of `witnesses` proves that the transaction came as far
+/// as `prepared` there, if it is to commit.
+pub(super) async fn told(
+    shards: &impl Shards,
+    (shard, decide, witnesses): (ShardId, Decide, &[ShardId]),
+    prepared: Progress,
+) -> Option<Decided> {
     let progress = match decide.decision() {
-        Decision::Commit(_) => Progress::Prepared,
+        Decision::Commit(_) => prepared,
         Decision::Committed(_) | Decision::Abort | _ => Progress::Decided,
     };
     let sought = (decide.id(), progress);
@@ -221,7 +231,7 @@ pub(crate) async fn gather(
 }
 
 /// How a shard decided, as `reply` says, if it says.
-fn decided(reply: Reply) -> Option<Decided> {
+pub(super) fn decided(reply: Reply) -> Option<Decided> {
     let Reply::Applied(outcome) = reply else {
         return None;
     };

@@ -71,8 +71,9 @@ impl<'shards, S: Shards> Spread<'shards, S> {
     /// No one shard gives it its place among the others, so here it is
     /// [told apart](Call::told_apart), once for every run.
     ///
-    /// One that draws random values where its shards trust no coordinator comes to
-    /// nothing at first, and then runs with one that it is given.
+    /// One that draws random values, or awaits an answer, where its shards trust no
+    /// coordinator comes to nothing at first, and then runs with a value that it is
+    /// given, and as the one call that was.
     pub(super) async fn run(
         self,
         space: SpaceId,
@@ -113,14 +114,20 @@ impl<'shards, S: Shards> Spread<'shards, S> {
         if let Some(paying) = &mut paying {
             paying.release(shards).await;
         }
-        if told.draw().is_none() && matches!(came, Err(Error::Refused(Abort::Undrawn))) {
+        let is_to_be_pledged = match &came {
+            Err(Error::Refused(Abort::Undrawn)) => told.draw().is_none(),
+            // What is answered is for a call that runs once.
+            Err(Error::Refused(Abort::Wanting)) => paying.is_none() && told.cause().is_none(),
+            _ => false,
+        };
+        if is_to_be_pledged {
             return self.run_drawn(space, &told).await;
         }
         came
     }
 
-    /// Runs `call` of `space`, which draws random values, where its shards trust
-    /// no coordinator: with one that the shard of its first key gives, whose
+    /// Runs `call` of `space`, which draws random values or awaits an answer, where
+    /// its shards trust no coordinator: with one that the shard of its first key gives, whose
     /// members run it too. So what this client does not learn of is uncertain.
     async fn run_drawn(self, space: SpaceId, call: &Call) -> Result<Metered, Error> {
         let pledge = match self.pledged(space, call).await? {
@@ -190,6 +197,11 @@ impl<'shards, S: Shards> Spread<'shards, S> {
                 }
                 Ok(Ok(Came::Ended(came, ending))) => {
                     self.ended((space, call), paying, (came, ending)).await?
+                }
+                Ok(Ok(Came::Awaits(..))) if paying.is_none() => {
+                    // Its members send a request, and make the call.
+                    results = iter::repeat_n(None, 0);
+                    Ran::Again
                 }
                 Ok(Ok(Came::Awaits(wanted, touched))) => {
                     let wants = (&*wanted, touched);

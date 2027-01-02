@@ -833,6 +833,14 @@ impl<H: Host> Replica<H> {
         self.holding.handlers(&self.silent())
     }
 
+    /// `call`, which may reach several shards, with what the web answered it, as
+    /// this member's shard keeps that for it until it is done: `None` when nothing
+    /// did.
+    #[must_use]
+    pub fn recalled(&self, call: &Call) -> Option<Call> {
+        self.holding.ledger().recalled(call)
+    }
+
     /// The proof on which the shard of their keys takes the messages sent as
     /// `among`, at most [`Letter::MOST`], with those it shows: the ones that this
     /// shard's committee vouches an app here sent ([`Replica::carry`]), and
@@ -1329,8 +1337,14 @@ impl<H: Host> Replica<H> {
     /// As [`Replica::offer`].
     pub async fn issue(&self, command: Vec<u8>) -> Result<Settled> {
         let ingress = self.draft(command);
-        let (id, expiry) = (ingress.id(), ingress.expiry());
+        let sought = (ingress.id(), ingress.expiry());
         let settled = self.issue_drafted(ingress).await?;
+        self.answered(sought, settled).await
+    }
+
+    /// What became of the ingress that is `sought`, which a height `settled` so: of
+    /// one that awaits an answer, once it is done.
+    async fn answered(&self, (id, expiry): (IngressId, Time), settled: Settled) -> Result<Settled> {
         if settled != Settled::Awaiting {
             return Ok(settled);
         }
@@ -1392,22 +1406,19 @@ impl<H: Host> Replica<H> {
     ///
     /// As [`Replica::offer`], and when a proof is too long to carry.
     pub async fn issue_grounded(&self, command: Vec<u8>, grounds: &Grounds) -> Result<Settled> {
-        let order = grounds.order(self.sign(command));
-        self.submit(&order.map_err(|error| Error::Failed(error.to_string().into()))?)
-            .await
+        let ingress = self.draft(command);
+        let sought = (ingress.id(), ingress.expiry());
+        let signed = SignedIngress::sign(self.host.caller(), &self.addressee(), ingress);
+        let order = grounds.order(signed);
+        let order = order.map_err(|error| Error::Failed(error.to_string().into()))?;
+        let settled = self.submit(&order).await?;
+        self.answered(sought, settled).await
     }
 
     /// Whom a client that believes what this member does signs an ingress for.
     #[must_use]
     pub fn addressee(&self) -> Addressee {
         self.inner().member.addressee()
-    }
-
-    /// `command` as an ingress of this node's caller.
-    fn sign(&self, command: Vec<u8>) -> SignedIngress {
-        let ingress = self.draft(command);
-        let whom = self.addressee();
-        SignedIngress::sign(self.host.caller(), &whom, ingress)
     }
 
     /// `command` as an ingress of this node's caller, yet to be signed.

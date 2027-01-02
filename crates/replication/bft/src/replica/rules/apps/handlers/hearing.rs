@@ -62,6 +62,12 @@ impl Hearing {
         now < self.held
     }
 
+    /// What held its keys as the answer came, if anything did, and until when nobody
+    /// lets go of them.
+    pub(super) fn holder(&self) -> Option<(TxnId, Deadline)> {
+        Some((self.txn?, self.held))
+    }
+
     /// How many bytes it takes.
     pub(super) fn size(&self) -> usize {
         self.content().len()

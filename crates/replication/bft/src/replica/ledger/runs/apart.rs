@@ -9,7 +9,8 @@
 
 use oleaph_shard::Applied;
 use oleaph_storage::{
-    Abort, Ahead, Call, Command, Deadline, Decide, Decision, Halting, Outcome, Primary, TxnId,
+    Abort, Ahead, Call, Command, Deadline, Decide, Decision, Halting, Outcome, Prepare, Primary,
+    TxnId,
 };
 
 use super::beginning::Begun;
@@ -60,6 +61,10 @@ trait Holds {
     /// Why `ahead` is not prepared now.
     fn unowed(&self, ahead: &Ahead) -> Option<Abort>;
 
+    /// Why `ahead` waits for another transaction of the same call, which whoever had
+    /// it asked may still go on with: until when nobody else lets go of that.
+    fn outdone(&self, ahead: &Ahead) -> Option<Abort>;
+
     /// Why `decide` lets go of nothing now: the keys are of a call that is to go
     /// on.
     fn keeps(&self, decide: &Decide) -> Option<Abort>;
@@ -97,6 +102,11 @@ impl AsksApart for Ledger {
         let Some(version) = self.allot() else {
             return Ok(Some(Begun::Exhausted));
         };
+        let call = halting.call();
+        if self.apps.asks_until(call).is_some() && self.apps.mishears(call) {
+            // It was answered since, which whoever asks did not hear.
+            return Ok(Some(Begun::aborted(Abort::Answered)));
+        }
         // What can be asked for again holds nothing.
         let holds = (!halting.wanted().only_reads()).then_some(decide.id());
         let origin = Origin::Apart(id, expiry, holds);
@@ -156,18 +166,22 @@ impl Holds for Ledger {
         let goes_on = ahead.turn() == 0 || self.apps.goes_on(call, ahead.id());
         let unfounded = (!goes_on).then_some(Abort::Unfounded(ahead.id()));
         let mishears = || self.apps.asks(call) || self.apps.mishears(call);
-        unfounded.or_else(|| mishears().then_some(Abort::Crowded))
+        unfounded
+            .or_else(|| mishears().then_some(Abort::Crowded))
+            .or_else(|| self.outdone(ahead))
+    }
+
+    fn outdone(&self, ahead: &Ahead) -> Option<Abort> {
+        let (txn, until) = self.apps.holder(ahead.call())?;
+        let prepared = self.state.kv().prepared(txn)?;
+        (txn != ahead.id()).then(|| held(prepared, until))
     }
 
     fn keeps(&self, decide: &Decide) -> Option<Abort> {
         let prepared = self.state.kv().prepared(decide.id())?;
         let now = moment(self.receipts.now());
         let lets_go = decide.decision() == Decision::Abort;
-        (lets_go && self.apps.holds(decide.id(), now)).then(|| Abort::Held {
-            by: prepared.id(),
-            primary: prepared.primary().clone(),
-            deadline: prepared.deadline(),
-        })
+        (lets_go && self.apps.holds(decide.id(), now)).then(|| held(prepared, prepared.deadline()))
     }
 
     fn halting(&self, txn: TxnId) -> Option<Halting> {
@@ -177,5 +191,14 @@ impl Holds for Ledger {
             Taking::Proven(_)
         );
         prepared.halting().filter(|_| is_shown).cloned()
+    }
+}
+
+/// That `prepared` is in the way, which anyone may let go of from `deadline` on.
+fn held(prepared: &Prepare, deadline: Deadline) -> Abort {
+    Abort::Held {
+        by: prepared.id(),
+        primary: prepared.primary().clone(),
+        deadline,
     }
 }

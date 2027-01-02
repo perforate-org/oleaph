@@ -781,6 +781,11 @@ impl Ledger {
         self.apps.handlers(on, sitting)
     }
 
+    /// As [`Apps::recalled`].
+    pub(crate) fn recalled(&self, call: &Call) -> Option<Call> {
+        self.apps.recalled(self.state.kv(), call)
+    }
+
     /// Why a height that held `carried` now would take nothing from it, if
     /// it would not.
     pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
