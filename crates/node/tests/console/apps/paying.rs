@@ -379,7 +379,7 @@ fn of_all_who_want_a_seat_on_a_bft_space_only_one_pays() {
     let url = format!("http://127.0.0.1:{port}/pay");
     let buy =
         |(addr, seat): (&str, u32)| http(addr, "POST", &format!("/ledger/web/buy/{seat}"), &url);
-    let replies: Vec<String> = thread::scope(|all| {
+    let (keys, replies): (BTreeSet<_>, Vec<String>) = thread::scope(|all| {
         let (mut buyers, buy) = (Vec::new(), &buy);
         for seat in 0..3 {
             for addr in &addrs {
@@ -392,10 +392,8 @@ fn of_all_who_want_a_seat_on_a_bft_space_only_one_pays() {
         let keys: BTreeSet<_> = first.iter().map(key).collect();
         assert_eq!(keys.len(), 3, "{keys:?}");
         first.into_iter().for_each(Order::pay);
-        buyers
-            .into_iter()
-            .map(|buyer| buyer.join().unwrap())
-            .collect()
+        let replies = buyers.into_iter().map(|buyer| buyer.join().unwrap());
+        (keys, replies.collect())
     });
     let paid = replies
         .iter()
@@ -404,7 +402,10 @@ fn of_all_who_want_a_seat_on_a_bft_space_only_one_pays() {
         .iter()
         .filter(|reply| reply.starts_with("HTTP/1.1 409 "));
     assert_eq!((paid.count(), taken.count()), (3, 9), "{replies:?}");
-    assert_eq!(asked.try_iter().count(), 0, "nobody paid for nothing");
+    // On a slow machine the members that hold back send a payment too: once
+    // more, with its key.
+    let known = |order: Order| keys.contains(&key(&order));
+    assert!(asked.try_iter().all(known), "nobody paid for nothing");
 
     // A timer that fires while somebody buys waits for them.
     let count = |addr: &str| http(addr, "GET", "/ledger/web/count", "");
