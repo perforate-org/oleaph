@@ -22,15 +22,23 @@ use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 
+/// What is left to be asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Left {
+    /// So many of the best, those given among them.
+    Best(u32),
+    /// Only those that an index does not tell of.
+    Others,
+}
+
 /// What comes after the vertices that a row was given.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Rest {
     /// What the order goes by first, such as how well a text goes with the words: none
     /// of the others is before that.
     fit: f64,
-    /// How many of the best are to be asked for next, those given among them;
-    /// `None` when only those are left that an index does not tell of.
-    most: Option<u32>,
+    /// What is to be asked for next.
+    left: Left,
     /// Those given.
     given: BTreeSet<GlobalVertexId>,
 }
@@ -44,49 +52,43 @@ impl Rest {
         let [Value::Float64(fit), most, given @ ..] = parts.as_slice() else {
             return None;
         };
-        let most = if let Value::Uint32(most) = most {
-            Some(*most)
+        let left = if let Value::Uint32(most) = most {
+            Left::Best(*most)
         } else {
-            None
+            Left::Others
         };
         let given = given.iter().map(|given| Element::of(given)?.vertex());
         Some(Self {
             fit: *fit,
-            most,
+            left,
             given: given.collect::<Option<_>>()?,
         })
     }
 
-    /// That of a row that was given nothing: none is before `fit`, and the `most` best
-    /// are to be asked for, if an index tells which these are.
-    pub(super) const fn new(fit: f64, most: Option<u32>) -> Self {
+    /// That of a row that was given nothing: none is before `fit`, and what is `left`
+    /// is to be asked for.
+    pub(super) const fn new(fit: f64, left: Left) -> Self {
         Self {
             fit,
-            most,
+            left,
             given: BTreeSet::new(),
         }
     }
 
-    /// That after `vertices`, too: none of the others is before `fit`, and the `most`
-    /// best are to be asked for next.
-    pub(super) fn after(&self, fit: f64, most: Option<u32>, vertices: &[GlobalVertexId]) -> Self {
+    /// That after `vertices`, too: none of the others is before `fit`, and what is
+    /// `left` is to be asked for next.
+    pub(super) fn after(&self, fit: f64, left: Left, vertices: &[GlobalVertexId]) -> Self {
         let given = self.given.iter().chain(vertices);
         Self {
             fit,
-            most,
+            left,
             given: given.copied().collect(),
         }
     }
 
-    /// How many of the best are to be asked for next; `None` when only those are left
-    /// that an index does not tell of.
-    pub(super) const fn most(&self) -> Option<u32> {
-        self.most
-    }
-
-    /// Whether only those are left that an index does not tell of.
-    const fn is_of_others(&self) -> bool {
-        self.most.is_none()
+    /// What is to be asked for next.
+    pub(super) const fn left(&self) -> Left {
+        self.left
     }
 
     /// Whether `vertex` was given.
@@ -98,7 +100,10 @@ impl Rest {
     pub(super) fn into_value(self) -> Value {
         let given = self.given.into_iter();
         let given = given.map(|vertex| Element::Node(vertex).into_value());
-        let most = self.most.map_or(Value::Null, Value::Uint32);
+        let most = match self.left {
+            Left::Best(most) => Value::Uint32(most),
+            Left::Others => Value::Null,
+        };
         Value::List(
             [Value::Float64(self.fit), most]
                 .into_iter()
@@ -169,8 +174,9 @@ impl Turn {
         Ok(Self {
             row: row.with(is_over),
             rest: rest.unwrap_or_else(|| {
-                let most = || best.map_or(u32::MAX, |best| best.first);
-                Rest::new(f64::INFINITY, words.is_some().then(most))
+                let most = best.map_or(u32::MAX, |best| best.first);
+                let left = words.as_ref().map_or(Left::Others, |_| Left::Best(most));
+                Rest::new(f64::INFINITY, left)
             }),
             words,
         })
@@ -178,27 +184,27 @@ impl Turn {
 
     /// What the indexes of `worded` are to be asked for it.
     fn asks(&self, worded: &Worded) -> Vec<Ask> {
-        let asked = self.words.as_ref().zip(self.rest.most);
-        let asks = asked.into_iter().flat_map(|(words, most)| {
-            let indexes = worded.score.indexes.iter();
-            indexes.map(move |(_, index)| Ask {
-                index: *index,
-                words: Arc::clone(words),
-                most,
-            })
+        let (Some(words), Left::Best(most)) = (&self.words, self.rest.left()) else {
+            return Vec::new();
+        };
+        let indexes = worded.score.indexes.iter();
+        let asks = indexes.map(|(_, index)| Ask {
+            index: *index,
+            words: Arc::clone(words),
+            most,
         });
         asks.collect()
     }
 
     /// Whether only those are left that have none of the words.
     const fn is_after_the_best(&self) -> bool {
-        self.rest.is_of_others()
+        matches!(self.rest.left(), Left::Others)
     }
 
     /// What it is given next, of `found`.
     fn next(&self, sight: &Sight<'_>, worded: &Worded, found: &Found) -> Result<Given, Fault> {
         let is_new = |vertex: &GlobalVertexId| !self.rest.has(*vertex);
-        let Some(most) = self.rest.most() else {
+        let Left::Best(most) = self.rest.left() else {
             let score = self
                 .words
                 .as_ref()
@@ -231,10 +237,10 @@ impl Turn {
         let left = NonZeroU32::new(u32::MAX.saturating_sub(most));
         let rest = match fit.zip(left) {
             Some((fit, _)) => {
-                let more = most.saturating_mul(MORE);
-                Some(self.rest.after(fit, Some(more), &given))
+                let more = Left::Best(most.saturating_mul(MORE));
+                Some(self.rest.after(fit, more, &given))
             }
-            None => others.map(|_| self.rest.after(0.0, None, &given)),
+            None => others.map(|_| self.rest.after(0.0, Left::Others, &given)),
         };
         Ok(Given { vertices, rest })
     }
