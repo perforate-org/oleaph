@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::flow::Strain;
 use crate::image::{Footprint, Image, Imaging, Stage};
 use crate::log::{Fast, FastId};
 use crate::members::Members;
@@ -144,4 +145,38 @@ pub trait Machine: Send + 'static {
     ///
     /// When it cannot, which stops the replica.
     fn restore(&mut self, stage: Self::Stage, at: Index) -> io::Result<()>;
+
+    /// The next work on what it keeps on its disk that is due and goes on
+    /// beside everything else, images too: it is asked after each image, and
+    /// again after each such work, until nothing is due.
+    fn upkeep(&mut self) -> Option<Box<dyn Upkeep>> {
+        None
+    }
+
+    /// How far such work is behind: whoever writes more waits for it.
+    fn strain(&mut self) -> Strain {
+        Strain::NONE
+    }
+}
+
+/// Work on what a machine keeps on its disk, see [`Machine::upkeep`]. It may
+/// take as long as all that is there takes to write.
+pub trait Upkeep: Send {
+    /// Does it, while it `goes_on`: asks that often, and ends with that error
+    /// otherwise, which is the replica's own and not one of the machine's.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot, which stops the replica.
+    fn run(self: Box<Self>, goes_on: &dyn Fn() -> io::Result<()>) -> io::Result<Kept>;
+}
+
+/// What came of an [`Upkeep`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kept {
+    /// It is done, and more may be due.
+    Done,
+    /// The machine has something else in the place of what it was of.
+    Moot,
 }

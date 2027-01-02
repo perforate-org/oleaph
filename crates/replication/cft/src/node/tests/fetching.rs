@@ -1,11 +1,12 @@
 //! A replica whose image another fetches.
 
 use super::*;
+use crate::image::Imaging as _;
 use crate::image::{Footprint, Transfer};
 use crate::log::Base;
 use crate::node::Clock;
 use crate::node::compaction::{Backlog, FETCHES};
-use crate::node::imager::{self, Busy, Imager};
+use crate::node::imager::{Busy, Imager, Job};
 
 /// A clock that stands still.
 #[derive(Debug)]
@@ -76,8 +77,13 @@ fn a_replica_goes_on_while_the_image_it_is_to_offer_is_taken() {
     driver.offer(node(3), Term::new(4), &base).unwrap();
     assert!(transfers(&posts).is_empty(), "it has none yet");
     driver.imager.close();
-    let mut taken = Vec::new();
-    imager::serve(&handed, |imaged| taken.push(imaged.unwrap()));
+    let mut taken: Vec<_> = handed
+        .try_iter()
+        .map(|job| match job {
+            Job::Image(imaging) => imaging.take().unwrap(),
+            Job::Upkeep(_) => panic!("it has nothing to keep up"),
+        })
+        .collect();
     assert_eq!(taken.len(), 1, "one image does for both");
     driver.imaged(taken.remove(0)).unwrap();
     driver.offer(node(2), Term::new(4), &base).unwrap();

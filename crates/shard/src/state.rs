@@ -12,13 +12,13 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{
     Answer, Change, Checking, Checkpointed, Deed, Drafted, EdgeIntent, EdgeIntents, Effect,
-    Error as GraphError, Keeping, Made, PAGE, Partitions, Past, Removal, Spots, StoredError, Swap,
-    Tract, Vgp, Writing,
+    Error as GraphError, Keeping, Made, PAGE, Partitions, Past, Removal, Spots, Swap, Tract, Vgp,
+    Writing,
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
-    Abort, Adopted, AnyMedium, Call, Chance, Checkpoints, Coming, Command, Cut, Deadline, Entered,
-    Fielded, Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
+    Abort, Adopted, AnyMedium, Call, Chance, Coming, Command, Cut, Deadline, Entered, Fielded,
+    Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
     Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome,
     PagedCheckpoint, PagedError, PagesError, Passage, Piece, Refresh, Restrata, Returning, Shelf,
     Shelved, Shelving, Spans, Stratified, Stretch, Sure as _, TreeError, Trials, Tried, TxnId,
@@ -28,10 +28,6 @@ use oleaph_storage::{
 /// How many pages of its graph a state lets go of while it is held: writing
 /// them takes a fraction of a millisecond.
 const SHED_STEP: usize = 64;
-
-/// How many pages of its graph are told where a new checkpoint has them while
-/// the state is held: that takes a fraction of a millisecond.
-const REST_STEP: usize = 4096;
 
 /// Whether a write would apply to a shard's state as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +51,7 @@ pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 mod begun;
 mod cursor;
 mod mark;
+mod merges;
 mod work;
 
 pub use self::begun::{Begun, Unheld};
@@ -1479,8 +1476,7 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// Writes `freezing` and makes it the newest checkpoint, durably, then
-    /// holds it as the state whose head is `head`. Folds the pages' files once
-    /// enough piled up. The lock that `lock` takes is held for what is told
+    /// holds it as the state whose head is `head`. The lock that `lock` takes is held for what is told
     /// the state alone, and never while a file is written.
     ///
     /// # Errors
@@ -1509,7 +1505,6 @@ impl<M: Keys> ShardStateOn<M> {
         Self::rest(lock, resting)?;
         let mut checkpoint = ShardStateOn::reopen(&mut Reader::new(&head), keys)?;
         checkpoint.hold_graph(graph);
-        Self::fold(lock)?;
         Ok(checkpoint)
     }
 
@@ -1537,68 +1532,6 @@ impl<M: Keys> ShardStateOn<M> {
         Self::checkpoints(lock, |now| now.parted(parted))?;
         let keys = lock().as_mut().kv.checkpointed_keys()?;
         Ok((keys.ok_or(PagesError::Stale)?, resting))
-    }
-
-    /// Merges the files of its pages, if enough piled up.
-    ///
-    /// # Errors
-    ///
-    /// When a file cannot be read or written, or its graph does not open
-    /// again.
-    fn fold<G>(lock: &mut impl FnMut() -> G) -> Result<(), Unheld>
-    where
-        M: Medium,
-        G: DerefMut,
-        G::Target: AsMut<Self>,
-    {
-        let Some(merging) = Self::checkpoints(lock, |now| Ok(now.merging()))? else {
-            return Ok(());
-        };
-        let merged = merging.write()?;
-        let folding = Self::checkpoints(lock, |now| now.folding(merged))?;
-        let folded = folding.write()?;
-        let told = Self::checkpoints(lock, |now| Ok((now.folded(folded)?, now.resting())));
-        let (unlisted, resting) = told?;
-        unlisted.remove()?;
-        Self::rest(lock, resting)
-    }
-
-    /// Has the pages of its graph be found in the files `resting` holds open,
-    /// a few at a time under the lock.
-    ///
-    /// # Errors
-    ///
-    /// When the graph does not open again.
-    fn rest<G>(lock: &mut impl FnMut() -> G, mut resting: Checkpointed) -> Result<(), Unheld>
-    where
-        M: Medium,
-        G: DerefMut,
-        G::Target: AsMut<Self>,
-    {
-        while resting
-            .rest_some(&mut lock().as_mut().graph, REST_STEP)?
-            .is_continue()
-        {}
-        Ok(())
-    }
-
-    /// Tells the checkpoints of its pages something, under the lock alone.
-    ///
-    /// # Errors
-    ///
-    /// When it has none any more, or `tell` fails.
-    fn checkpoints<G, T>(
-        lock: &mut impl FnMut() -> G,
-        tell: impl FnOnce(&mut Checkpoints<'_>) -> Result<T, StoredError>,
-    ) -> Result<T, Unheld>
-    where
-        M: Medium,
-        G: DerefMut,
-        G::Target: AsMut<Self>,
-    {
-        let mut guard = lock();
-        let mut checkpoints = guard.as_mut().kv.checkpoints().ok_or(PagesError::Stale)?;
-        Ok(tell(&mut checkpoints)?)
     }
 
     /// The state whose head chunk is the rest of `head`, over `keys` that

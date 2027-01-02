@@ -551,6 +551,12 @@ impl Core {
         peers.flat_map(Peers::awaited).collect()
     }
 
+    /// How many bytes the commands past its last snapshot take.
+    #[must_use]
+    pub const fn grew(&self) -> u64 {
+        self.log.grew()
+    }
+
     /// As the leader, those up now that hold its log past its last snapshot, and
     /// so take their images as it does.
     #[must_use]

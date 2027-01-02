@@ -42,7 +42,7 @@ impl Clock for Manual {
 
 /// Paced replicas, a clock and the messages in flight, delivered only
 /// when the test turns.
-struct Paced {
+pub(super) struct Paced {
     clock: Manual,
     nodes: BTreeMap<NodeId, (Node, Pace)>,
     machines: BTreeMap<NodeId, Record>,
@@ -50,12 +50,12 @@ struct Paced {
     /// Every message delivered, in order.
     delivered: Vec<String>,
     /// Who no message comes from or gets to.
-    away: Option<NodeId>,
+    pub(super) away: Option<NodeId>,
     dir: tempfile::TempDir,
 }
 
 impl Paced {
-    fn new(voters: u64) -> Self {
+    pub(super) fn new(voters: u64) -> Self {
         Self::starting(voters, |_, start, _| start)
     }
 
@@ -93,13 +93,17 @@ impl Paced {
         }
     }
 
-    fn handle(&self, id: u64) -> Handle {
+    pub(super) fn handle(&self, id: u64) -> Handle {
         self.nodes[&node(id)].0.handle()
+    }
+
+    pub(super) fn machine(&self, id: u64) -> &Record {
+        &self.machines[&node(id)]
     }
 
     /// One turn: the clock moves a pulse, every replica looks at it and
     /// syncs its disk, and every message sent so far arrives.
-    fn turn(&mut self) {
+    pub(super) fn turn(&mut self) {
         self.turn_but_for(&[]);
     }
 
@@ -125,7 +129,7 @@ impl Paced {
     }
 
     /// Turns until `ticket` answers, at most `turns` times.
-    fn until<T>(&mut self, ticket: &crate::node::Ticket<T>, turns: usize) -> Option<T> {
+    pub(super) fn until<T>(&mut self, ticket: &crate::node::Ticket<T>, turns: usize) -> Option<T> {
         for _ in 0..turns {
             if let Some(answer) = ticket.try_take() {
                 return Some(answer);

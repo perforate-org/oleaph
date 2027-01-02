@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use oleaph_graph::{Checkpointed, Partitions, Staged, Staging, Stored, StoredError};
-use oleaph_pages::{Listed, Listing, PagesError, Replaced};
+use oleaph_pages::{GoesOn, Listed, Listing, PagesError, Replaced};
 
 /// The directory, in that of the keys' pages, of the graph's.
 pub(super) const GRAPH: &str = "graph";
@@ -134,6 +134,13 @@ impl<'t> Checkpoints<'t> {
         }
     }
 
+    /// How far the merges of the files of either are behind: see
+    /// [`Pages::strain`](oleaph_pages::Pages::strain).
+    #[must_use]
+    pub fn strain(&self) -> u32 {
+        self.keys.strain().max(self.graph.strain())
+    }
+
     /// The pages of the newest checkpoint of the graph, for those that did
     /// not change since to be found in its files: see [`Stored::resting`].
     #[must_use]
@@ -141,14 +148,12 @@ impl<'t> Checkpoints<'t> {
         self.graph.resting()
     }
 
-    /// A merge of the files of the keys and of the graph, once enough
-    /// piled up in either.
+    /// The next merge of the files of the keys, or else of the graph, once
+    /// enough piled up in either. Several may be under way, each of other
+    /// files.
     pub fn merging(&mut self) -> Option<Merging> {
-        let merging = Merging {
-            keys: self.keys.merging(),
-            graph: self.graph.merging(),
-        };
-        (merging.keys.is_some() || merging.graph.is_some()).then_some(merging)
+        let keys = self.keys.merging().map(Merging::Keys);
+        keys.or_else(|| self.graph.merging().map(Merging::Graph))
     }
 
     /// Installs a merge.
@@ -168,11 +173,9 @@ impl<'t> Checkpoints<'t> {
     ///
     /// When the files it merged are no longer those of the store.
     pub fn folding(&self, merged: Merged) -> Result<Folding, StoredError> {
-        let keys = merged.keys.map(|keys| self.keys.merged(keys));
-        let graph = merged.graph.map(|graph| self.graph.merged(graph));
-        Ok(Folding {
-            keys: keys.transpose()?,
-            graph: graph.transpose()?,
+        Ok(match merged {
+            Merged::Keys(keys) => Folding::Keys(self.keys.merged(keys)?),
+            Merged::Graph(graph) => Folding::Graph(self.graph.merged(graph)?),
         })
     }
 
@@ -183,12 +186,10 @@ impl<'t> Checkpoints<'t> {
     ///
     /// When a checkpoint came between.
     pub fn folded(&mut self, folded: Folded) -> Result<Unlisted, StoredError> {
-        let keys = folded.keys.map(|keys| self.keys.listed(keys));
-        let graph = folded.graph.map(|graph| self.graph.listed(graph));
-        Ok(Unlisted {
-            keys: keys.transpose()?,
-            graph: graph.transpose()?,
-        })
+        Ok(Unlisted(match folded {
+            Folded::Keys(keys) => self.keys.listed(keys)?,
+            Folded::Graph(graph) => self.graph.listed(graph)?,
+        }))
     }
 }
 
@@ -251,43 +252,44 @@ impl Parting {
 #[must_use = "no other checkpoint is frozen until the store is told"]
 pub struct Parted(Option<Listed>);
 
-/// The lists that put merged files in place: see [`Checkpoints::folding`].
+/// The list that puts a merged file in place: see [`Checkpoints::folding`].
 #[derive(Debug)]
-#[must_use = "a merge counts once its lists are written and told back"]
-pub struct Folding {
-    keys: Option<Listing>,
-    graph: Option<Listing>,
+#[must_use = "a merge counts once its list is written and told back"]
+pub enum Folding {
+    /// Of the keys.
+    Keys(Listing),
+    /// Of the graph.
+    Graph(Listing),
 }
 
 impl Folding {
-    /// Writes them, durably.
+    /// Writes it, durably.
     ///
     /// # Errors
     ///
-    /// When one cannot be written.
+    /// When it cannot be written.
     pub fn write(self) -> Result<Folded, PagesError> {
-        Ok(Folded {
-            keys: self.keys.map(Listing::write).transpose()?,
-            graph: self.graph.map(Listing::write).transpose()?,
+        Ok(match self {
+            Self::Keys(list) => Folded::Keys(list.write()?),
+            Self::Graph(list) => Folded::Graph(list.write()?),
         })
     }
 }
 
-/// Such lists written: see [`Checkpoints::folded`].
+/// Such a list written: see [`Checkpoints::folded`].
 #[derive(Debug)]
 #[must_use = "the store reads the files merged until it is told"]
-pub struct Folded {
-    keys: Option<Listed>,
-    graph: Option<Listed>,
+pub enum Folded {
+    /// Of the keys.
+    Keys(Listed),
+    /// Of the graph.
+    Graph(Listed),
 }
 
-/// The files that merges replaced: see [`Checkpoints::folded`].
+/// The files that a merge replaced: see [`Checkpoints::folded`].
 #[derive(Debug)]
 #[must_use = "the files stay until they are removed"]
-pub struct Unlisted {
-    keys: Option<Replaced>,
-    graph: Option<Replaced>,
-}
+pub struct Unlisted(Replaced);
 
 impl Unlisted {
     /// Removes them.
@@ -296,8 +298,7 @@ impl Unlisted {
     ///
     /// When one cannot be removed.
     pub fn remove(self) -> Result<(), PagesError> {
-        let mut replaced = self.keys.into_iter().chain(self.graph);
-        replaced.try_for_each(Replaced::remove)
+        self.0.remove()
     }
 }
 
@@ -344,24 +345,35 @@ pub struct Written {
     graph: oleaph_graph::Written,
 }
 
-/// A merge of the files of keys, of their graph, or of both.
+/// A merge of the files of keys, or of their graph.
 #[derive(Debug)]
 #[must_use]
-pub struct Merging {
-    keys: Option<oleaph_pages::Merging>,
-    graph: Option<oleaph_pages::Merging>,
+pub enum Merging {
+    /// Of the keys.
+    Keys(oleaph_pages::Merging),
+    /// Of the graph.
+    Graph(oleaph_pages::Merging),
 }
 
 impl Merging {
-    /// Writes the merged files, durably.
+    /// Writes the merged file.
     ///
     /// # Errors
     ///
     /// When a file cannot be read or written.
     pub fn write(self) -> Result<Merged, PagesError> {
-        Ok(Merged {
-            keys: self.keys.map(oleaph_pages::Merging::write).transpose()?,
-            graph: self.graph.map(oleaph_pages::Merging::write).transpose()?,
+        self.write_while(&|| Ok(()))
+    }
+
+    /// As [`Merging::write`], but only while it `goes_on`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Merging::write`], and that of `goes_on`.
+    pub fn write_while(self, goes_on: GoesOn<'_>) -> Result<Merged, PagesError> {
+        Ok(match self {
+            Self::Keys(merging) => Merged::Keys(merging.write_while(goes_on)?),
+            Self::Graph(merging) => Merged::Graph(merging.write_while(goes_on)?),
         })
     }
 }
@@ -369,7 +381,9 @@ impl Merging {
 /// A merge written, to be installed by [`Checkpoints::install_merge`].
 #[derive(Debug)]
 #[must_use]
-pub struct Merged {
-    keys: Option<oleaph_pages::Merged>,
-    graph: Option<oleaph_pages::Merged>,
+pub enum Merged {
+    /// Of the keys.
+    Keys(oleaph_pages::Merged),
+    /// Of the graph.
+    Graph(oleaph_pages::Merged),
 }

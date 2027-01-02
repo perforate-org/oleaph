@@ -14,7 +14,7 @@ use super::answer::{Lookout, channel};
 use super::compaction::Backlog;
 use super::compaction::Plan;
 use super::disk::{self, Disk, Restart};
-use super::imager::{Busy, Imager};
+use super::imager::{self, Busy, Imager};
 use super::likeness::Comparing;
 use super::status::Status;
 use super::{
@@ -124,6 +124,7 @@ struct Record {
     proposed: Applied,
     /// The terms it was told of.
     entered: Arc<Mutex<Vec<Term>>>,
+    chores: keeping::Chores,
 }
 
 /// The number of the writes on the fast path a [`Record`] says its state
@@ -172,6 +173,7 @@ impl Record {
             images: Arc::default(),
             proposed: Applied::default(),
             entered: Arc::default(),
+            chores: keeping::Chores::default(),
         }
     }
 
@@ -291,6 +293,14 @@ impl Machine for Record {
         } else {
             Err(io::Error::other("it was not told before that its log goes"))
         }
+    }
+
+    fn upkeep(&mut self) -> Option<Box<dyn super::Upkeep>> {
+        self.chores.next()
+    }
+
+    fn strain(&mut self) -> super::Strain {
+        self.chores.strain()
     }
 }
 
@@ -1073,6 +1083,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         clock: Box::new(Wall::new()),
         images: Images::default(),
         imager: Imager::AtOnce,
+        flow: super::flow::Flow::new(u64::MAX),
         shelver: super::shelf::Shelver::AtOnce(super::shelf::Shelf::new(None)),
         backlog: Backlog::new(Compaction::never()),
         plan: Plan::default(),
@@ -1329,6 +1340,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
     let driver = bare(founded(config, &[1]));
     let shared = Arc::new(super::Shared {
         members: super::status::Published::new(driver.core.members().clone()),
+        allowed: driver.flow.allowed(),
         driver: Mutex::new(driver),
         proposals: Mutex::new(Vec::new()),
         synced: Mutex::new(None),
@@ -1535,6 +1547,7 @@ fn mail_goes_over_the_wire_and_back() {
         Mail::Likeness(Likeness::Asks(Index::new(7))),
         Mail::Likeness(Likeness::Tells(Index::new(7), Footprint::new(1 << 100))),
         Mail::Likeness(Likeness::Astray(Index::new(8), Footprint::new(9))),
+        Mail::Strain(super::Strain::new(70)),
     ] {
         let mut out = Vec::new();
         mail.encode(&mut out).unwrap();
@@ -1599,7 +1612,7 @@ fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<Transfer> {
         .try_iter()
         .filter_map(|(_, _, mail)| match mail {
             Mail::Image(transfer) => Some(transfer),
-            Mail::Core(_) | Mail::Likeness(_) => None,
+            Mail::Core(_) | Mail::Likeness(_) | Mail::Strain(_) => None,
         })
         .collect()
 }
@@ -1762,6 +1775,7 @@ mod aligned;
 mod compacting;
 mod fast;
 mod fetching;
+mod keeping;
 mod leaving;
 mod paced;
 mod sleeping;
@@ -1942,7 +1956,7 @@ fn a_fence_holds_up_only_what_was_checked_before_it_in_its_term() {
 
 #[test]
 fn an_imager_takes_one_image_at_a_time() {
-    let (hand, _handed) = mpsc::channel::<Ready<Vec<Vec<u8>>>>();
+    let (hand, _handed) = mpsc::channel::<imager::Job<Ready<Vec<Vec<u8>>>>>();
     assert!(Imager::<Ready<Vec<Vec<u8>>>>::AtOnce.idle());
     assert!(Imager::Thread(Some(hand.clone()), Busy::Idle).idle());
     assert!(!Imager::Thread(Some(hand), Busy::Taking).idle());

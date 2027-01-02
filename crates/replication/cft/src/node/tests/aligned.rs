@@ -246,7 +246,7 @@ fn a_replica_asks_every_member_for_parts_of_an_image() {
     let asked = || {
         let asked = posts.try_iter().filter_map(|(to, _, mail)| match mail {
             Mail::Image(Transfer::Want { .. }) => Some(to),
-            Mail::Image(_) | Mail::Core(_) | Mail::Likeness(_) => None,
+            Mail::Image(_) | Mail::Core(_) | Mail::Likeness(_) | Mail::Strain(_) => None,
         });
         asked.collect::<BTreeSet<NodeId>>()
     };

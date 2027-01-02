@@ -33,6 +33,7 @@ use crate::types::testing::peer;
 mod alike;
 mod changes;
 mod levels;
+mod upkeep;
 
 const SHARD: ShardId = ShardId::new(4);
 

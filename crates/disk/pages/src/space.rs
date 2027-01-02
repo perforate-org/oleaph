@@ -38,11 +38,13 @@ use crate::page::{Bytes, Page, ZEROS};
 use crate::{PAGE, PageId, PagesError};
 
 mod checkpoint;
+mod claims;
 mod listing;
 mod writing;
 
 pub use self::checkpoint::{Checkpoint, Pinned};
-use self::listing::{Cause, Told};
+use self::claims::Claims;
+use self::listing::{Cause, Merger, Told};
 pub use self::listing::{Listed, Listing, Replaced};
 pub use self::writing::{Freezing, Merged, Merging, Written};
 use self::writing::{Into, Made};
@@ -172,6 +174,11 @@ pub struct Pages {
     delta: Delta,
     /// The number the next file takes.
     next: u64,
+    /// How many times pages were set aside, for a copy to tell whether it is
+    /// of those changed since.
+    freezes: u64,
+    /// What the merges under way are of.
+    claims: Claims,
     /// Pages last read from the files.
     cache: Cache,
 }
@@ -220,6 +227,8 @@ impl Pages {
             disk: OnDisk::Same,
             frozen: Frozen::default(),
             delta: Delta::default(),
+            freezes: 0,
+            claims: Claims::default(),
             cache: Cache::new(DEFAULT_PAGES),
         })
     }
@@ -418,6 +427,8 @@ impl Pages {
             },
             delta: self.delta.clone(),
             next: self.next,
+            freezes: self.freezes,
+            claims: Claims::default(),
             cache: self.cache.empty(),
         })
     }
@@ -445,6 +456,8 @@ impl Pages {
             frozen: self.frozen.clone(),
             delta: self.delta.clone(),
             next: self.next,
+            freezes: self.freezes,
+            claims: Claims::default(),
             cache: self.cache.empty(),
         }
     }
@@ -457,10 +470,11 @@ impl Pages {
     ///
     /// # Errors
     ///
-    /// [`PagesError::Stale`] when a checkpoint of it was frozen, installed
-    /// or merged since the copy was taken: it then stays as it is.
+    /// [`PagesError::Stale`] when a checkpoint of it was frozen or installed
+    /// since the copy was taken: it then stays as it is. A merge changes no
+    /// page.
     pub fn take_over(&mut self, mut copy: Self) -> Result<Self, PagesError> {
-        if (copy.next, copy.seq()) != (self.next, self.seq()) {
+        if (copy.freezes, copy.seq()) != (self.freezes, self.seq()) {
             return Err(PagesError::Stale);
         }
         mem::swap(&mut self.delta, &mut copy.delta);
@@ -481,6 +495,7 @@ impl Pages {
             OnDisk::Unsure => Some(self.files.clone()),
         };
         let number = self.take_number();
+        self.freezes = self.freezes.saturating_add(1);
         let layer = Arc::new(mem::take(&mut self.delta));
         self.frozen.layers.insert(0, layer);
         self.frozen.into = Some(number);
@@ -601,15 +616,30 @@ impl Pages {
     /// before its first checkpoint, whose files no list names yet, or
     /// while the newest checkpoint is staged. While it is being
     /// [filled](Self::fill), only many overlays are merged, into one.
+    ///
+    /// Several may be under way, each of other overlays: what one that is
+    /// neither installed nor dropped is of waits for it.
     pub fn merging(&mut self) -> Option<Merging> {
-        let (into, from) = match self.due()? {
-            Plan::Fold => (Into::Base(self.files.base.clone()), 0),
-            Plan::Squash(from) => (Into::Overlay, from),
+        let (into, run) = match self.due()? {
+            Plan::Fold(count) => (Into::Base(self.files.base.clone()), 0..count),
+            Plan::Squash(run) => (Into::Overlay, run),
         };
         let number = self.take_number();
-        let merged = self.files.overlays.get(from..).unwrap_or_default();
+        let merged = self.files.overlays.get(run).unwrap_or_default();
         let place = (self.dir.clone(), number);
-        Some(Merging::new(place, into, merged.to_vec()))
+        Some(Merging::new(place, into, self.claims.claim(merged)))
+    }
+
+    /// How far merges are behind what comes, in thousandths: none while they
+    /// keep up, and a thousand once whoever writes the space had better wait for
+    /// them, for the files it reads a page from are many, or take several times
+    /// the space's size on the disk.
+    #[must_use]
+    pub fn strain(&self) -> u32 {
+        let (base, overlays) = (&self.files.base, &self.files.overlays);
+        let base = base.as_ref().map_or(0, |base| base.file.count());
+        let pages = overlays.iter().map(|overlay| overlay.file.count());
+        merge::strain(base, (overlays.len(), pages.fold(0, u64::saturating_add)))
     }
 
     /// What is to be merged now.
@@ -617,14 +647,13 @@ impl Pages {
         if self.seq() == 0 || self.files.prior.is_some() {
             return None;
         }
-        let overlays = self.files.overlays.iter();
-        let sizes: Vec<u64> = overlays.map(|overlay| overlay.file.count()).collect();
+        let loads = self.claims.loads(&self.files.overlays);
         match self.standing {
             Standing::Copy => None,
-            Standing::Filling => merge::plan_filling(&sizes),
+            Standing::Filling => merge::plan_filling(&loads),
             Standing::Own => {
                 let base = self.files.base.as_ref();
-                merge::plan(base.map_or(0, |base| base.file.count()), &sizes)
+                merge::plan(base.map_or(0, |base| base.file.count()), &loads)
             }
         }
     }
@@ -632,18 +661,12 @@ impl Pages {
     /// The list that puts what `merged` wrote in the place of the files it
     /// merged.
     fn merged(&self, merged: Merged) -> Result<Listing, PagesError> {
-        let (made, folded) = merged.into_parts();
+        let (made, place, run) = merged.into_parts();
         // A checkpoint staged since the merge began keeps the one before it.
         let mut files = self.files.clone();
-        let numbers = files.overlays.iter().map(|overlay| overlay.number);
-        let start = numbers
-            .collect::<Vec<_>>()
-            .windows(folded.len().max(1))
-            .position(|run| run == folded.as_slice())
-            .ok_or(PagesError::Stale)?;
-        let run = start..start.saturating_add(folded.len());
-        let names = folded.iter().map(|number| overlay_name(*number));
-        let mut names: Vec<String> = names.collect();
+        let start = run.start_in(&files.overlays).ok_or(PagesError::Stale)?;
+        let held = start..start.saturating_add(run.len());
+        let mut replaced = None;
         match made {
             // A fold of the overlays from the oldest is of the base
             // they are over: a base folded since took them away.
@@ -651,15 +674,15 @@ impl Pages {
                 if start != 0 {
                     return Err(PagesError::Stale);
                 }
-                let replaced = files.base.replace(base);
-                names.extend(replaced.map(|held| base_name(held.number)));
-                drop(files.overlays.drain(run));
+                replaced = files.base.replace(base);
+                drop(files.overlays.drain(held));
             }
             Made::Overlay(overlay) => {
-                drop(files.overlays.splice(run, [overlay]));
+                drop(files.overlays.splice(held, [overlay]));
             }
         }
-        self.listing(files, Cause::Merged(names))
+        let replaced = replaced.map(|held| base_name(held.number));
+        self.listing(files, Cause::Merged(Merger::new(run, replaced, place)))
     }
 
     const fn take_number(&mut self) -> u64 {
