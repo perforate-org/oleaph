@@ -561,7 +561,7 @@ impl Response {
     }
 
     /// Its headers, to change.
-    pub(crate) const fn headers_mut(&mut self) -> &mut Vec<Header> {
+    const fn headers_mut(&mut self) -> &mut Vec<Header> {
         &mut self.headers
     }
 

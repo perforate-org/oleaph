@@ -254,7 +254,7 @@ fn a_member_makes_no_blocks_and_is_behind_while_many_heights_wait() {
     // However soon they run, they count until the consensus learns of them.
     for _ in 0..=LATE {
         stand.hand().unwrap();
-        said.push((stand.applier.turned(), stand.applier.standing()));
+        said.push((stand.applier.turned(0), stand.applier.standing(0)));
     }
     assert_eq!(said[QUEUED - 1], (None, Standing::Abreast));
     assert_eq!(said[QUEUED], (Some(Making::Halts), Standing::Abreast));
@@ -262,15 +262,15 @@ fn a_member_makes_no_blocks_and_is_behind_while_many_heights_wait() {
     assert_eq!(said[LATE], (None, Standing::Behind));
     // Each time it learns of some it makes a block.
     let _first = stand.applier.next(Until::All).unwrap().unwrap();
-    assert_eq!(stand.applier.turned(), Some(Making::Once));
-    assert_eq!(stand.applier.turned(), None, "it may not have made it yet");
+    assert_eq!(stand.applier.turned(0), Some(Making::Once));
+    assert_eq!(stand.applier.turned(0), None, "it may not have made it yet");
     let _second = stand.applier.next(Until::All).unwrap().unwrap();
-    assert_eq!(stand.applier.turned(), Some(Making::Once));
+    assert_eq!(stand.applier.turned(0), Some(Making::Once));
     let ran = stand.learns(Until::All).len();
     assert_eq!(ran, LATE - 1);
-    let now = (stand.applier.turned(), stand.applier.standing());
+    let now = (stand.applier.turned(0), stand.applier.standing(0));
     assert_eq!(now, (Some(Making::Goes), Standing::Abreast));
-    assert_eq!(stand.applier.turned(), None);
+    assert_eq!(stand.applier.turned(0), None);
 }
 
 #[test]
@@ -433,7 +433,8 @@ fn foreseen(height: u8) -> Subdag {
 #[test]
 fn heights_are_foretold_as_the_consensus_foresees_them_but_for_a_change() {
     let mut stand = Stand::new(Applying::Deferred, 100);
-    assert!(stand.applier.foretells(), "at first");
+    assert!(stand.applier.foretells(0), "at first");
+    assert!(!stand.applier.foretells(1), "one waits");
     let change = Order::Change(change_to(2, &[1, 2, 3, 4])).encode();
     let height = |subdag: &Subdag| u8::try_from(subdag.height().unwrap().get()).unwrap();
     let loads = BTreeMap::from([1, 2, 4].map(|number| (number, stand.load(number))));
@@ -476,7 +477,7 @@ fn heights_are_foreseen_again_once_the_leaders_change() {
 #[test]
 fn heights_applied_at_once_are_not_foretold() {
     let stand = Stand::new(Applying::AtOnce, 100);
-    assert!(!stand.applier.foretells());
+    assert!(!stand.applier.foretells(0));
 }
 
 #[test]

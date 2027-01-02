@@ -3,7 +3,7 @@
 use std::fmt;
 
 use oleaph_shard::Split;
-use oleaph_storage::{Command, Deadline, Encoded};
+use oleaph_storage::{Chance, Command, Deadline, Encoded, Reach};
 
 use crate::error::{Error, Result};
 
@@ -13,16 +13,31 @@ use crate::error::{Error, Result};
 /// Only [`Proposal::new`] and [`Proposal::split`] make one, so a proposal is
 /// never longer than [`oleaph_wal::MAX_PAYLOAD_LEN`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proposal(Body);
+pub struct Proposal {
+    body: Body,
+    /// What the random values that it draws are made of.
+    chance: Chance,
+}
 
 /// What a proposal carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Body {
+enum Body {
     /// A command, with its encoding, and the moment the leader that took
     /// it stamped it with: what deadlines are judged by as it applies.
     Command(Deadline, Encoded),
     /// A split, with its encoding.
     Split(Split, Vec<u8>),
+}
+
+/// What kind of order of the log a proposal is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A command that draws no random value.
+    Command,
+    /// A command with what the random values that it may draw are made of.
+    Drawing,
+    /// A split of the shard.
+    Split,
 }
 
 impl Proposal {
@@ -32,12 +47,22 @@ impl Proposal {
     /// replicas apply it at that moment, or at the last one they applied
     /// at if that is later.
     ///
+    /// One that runs a program that may draw random values carries what they
+    /// are made of, drawn here from the system: so every replica finds the
+    /// same, and nobody knew it before the leader took the command.
+    ///
     /// # Errors
     ///
     /// [`Error::Storage`] when the command is empty or too large to encode,
-    /// and [`Error::ProposalTooLarge`] when it is too long.
+    /// [`Error::ProposalTooLarge`] when it is too long, and [`Error::Io`] when
+    /// the system has no random bytes.
     pub fn new(command: Command, now: Deadline) -> Result<Self> {
-        Self::fitting(Body::Command(now, command.encode()?))
+        let chance = if command.may_draw() {
+            Chance::fresh()?
+        } else {
+            Chance::Missing
+        };
+        Self::fitting(Body::Command(now, command.encode()?), chance)
     }
 
     /// A command that changes nothing ([`Command::nothing`]), stamped
@@ -48,16 +73,17 @@ impl Proposal {
     ///
     /// As [`Proposal::new`].
     pub fn nothing(now: Deadline) -> Result<Self> {
-        Self::fitting(Body::Command(now, Command::nothing()?))
+        Self::fitting(Body::Command(now, Command::nothing()?), Chance::Missing)
     }
 
     /// The same, stamped with `moment` instead, if it is a command.
     #[must_use]
     pub(crate) fn at(self, moment: Deadline) -> Self {
-        match self.0 {
-            Body::Command(_, encoded) => Self(Body::Command(moment, encoded)),
-            split @ Body::Split(..) => Self(split),
-        }
+        let body = match self.body {
+            Body::Command(_, encoded) => Body::Command(moment, encoded),
+            split @ Body::Split(..) => split,
+        };
+        Self { body, ..self }
     }
 
     /// Encodes `split` for the log.
@@ -68,49 +94,75 @@ impl Proposal {
     pub fn split(split: Split) -> Result<Self> {
         let mut encoded = Vec::new();
         split.encode(&mut encoded)?;
-        Self::fitting(Body::Split(split, encoded))
+        Self::fitting(Body::Split(split, encoded), Chance::Missing)
     }
 
-    fn fitting(body: Body) -> Result<Self> {
-        let len = body.len();
+    fn fitting(body: Body, chance: Chance) -> Result<Self> {
+        let proposal = Self { body, chance };
+        let len = proposal.len();
         if len > oleaph_wal::MAX_PAYLOAD_LEN {
             return Err(Error::ProposalTooLarge { len });
         }
-        Ok(Self(body))
+        Ok(proposal)
     }
 
-    /// What it carries.
-    pub(crate) const fn body(&self) -> &Body {
-        &self.0
-    }
-}
-
-impl Body {
-    /// Appends the bytes that go into the log: `moment u64 | command`
-    /// for a command, the split for a split.
-    pub(crate) fn put(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Command(moment, encoded) => {
-                out.extend_from_slice(&moment.nanos().to_le_bytes());
-                out.extend_from_slice(encoded.payload());
-            }
-            Self::Split(_, encoded) => out.extend_from_slice(encoded),
+    /// What kind of order it is for.
+    pub(crate) const fn kind(&self) -> Kind {
+        match (&self.body, self.drawn()) {
+            (Body::Split(..), _) => Kind::Split,
+            (Body::Command(..), []) => Kind::Command,
+            (Body::Command(..), _) => Kind::Drawing,
         }
     }
 
-    /// How many bytes [`Body::put`] appends.
+    /// What its command adds to the load of a shard, if it is one: how many
+    /// bytes it takes, and the keys it reaches.
+    pub(crate) fn load(&self) -> Option<(usize, Option<Reach<'_>>)> {
+        match &self.body {
+            Body::Command(_, encoded) => Some((encoded.payload().len(), encoded.command().reach())),
+            Body::Split(..) => None,
+        }
+    }
+
+    /// The random bytes that it carries for what it draws: none, if it draws
+    /// nothing.
+    const fn drawn(&self) -> &[u8] {
+        match &self.chance {
+            Chance::Drawn(drawn) => drawn,
+            Chance::Call | Chance::Missing | _ => &[],
+        }
+    }
+
+    /// Appends the bytes that go into the log: `moment u64 | command` for a
+    /// command, with what it draws from, 32 bytes, between them if it may
+    /// draw, and the split for a split.
+    pub(crate) fn put(&self, out: &mut Vec<u8>) {
+        match &self.body {
+            Body::Command(moment, encoded) => {
+                out.extend_from_slice(&moment.nanos().to_le_bytes());
+                out.extend_from_slice(self.drawn());
+                out.extend_from_slice(encoded.payload());
+            }
+            Body::Split(_, encoded) => out.extend_from_slice(encoded),
+        }
+    }
+
+    /// How many bytes [`Proposal::put`] appends.
     pub(crate) fn len(&self) -> usize {
-        match self {
-            Self::Command(_, encoded) => encoded.payload().len().saturating_add(8),
-            Self::Split(_, encoded) => encoded.len(),
+        match &self.body {
+            Body::Command(_, encoded) => {
+                let stamped = encoded.payload().len().saturating_add(8);
+                stamped.saturating_add(self.drawn().len())
+            }
+            Body::Split(_, encoded) => encoded.len(),
         }
     }
 }
 
 impl fmt::Display for Proposal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let len = self.0.len();
-        match &self.0 {
+        let len = self.len();
+        match &self.body {
             Body::Command(..) => write!(f, "proposal of {len} bytes"),
             Body::Split(split, _) => write!(f, "split of {} into {}", split.epoch(), split.right()),
         }
@@ -132,7 +184,7 @@ mod tests {
             oleaph_storage::Deadline::ZERO,
         )
         .unwrap();
-        let len = proposal.body().len();
+        let len = proposal.len();
         assert_eq!(
             proposal.to_string(),
             format!("proposal of {len} bytes"),
@@ -167,7 +219,7 @@ mod tests {
         let split =
             |len: usize| Proposal::split(Split::new(vec![0; len], ShardId::new(2), Epoch::ZERO));
         let probe = 1 << 20;
-        let header = split(probe).unwrap().body().len() - probe;
+        let header = split(probe).unwrap().len() - probe;
         let fills = oleaph_wal::MAX_PAYLOAD_LEN - header;
         assert!(split(fills).is_ok(), "as long as one");
         assert!(

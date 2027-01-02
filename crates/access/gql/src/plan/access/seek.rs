@@ -153,7 +153,7 @@ pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Combine { .. }
             | Step::Aside(_)
             | Step::Current
-            | Step::Change(_)
+            | Step::Change(..)
             | Step::Merge(..) => return met,
         }
     }

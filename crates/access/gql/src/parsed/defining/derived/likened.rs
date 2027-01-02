@@ -2,8 +2,8 @@
 
 use leaph_sql::schema::{Included, Like, LikeTable};
 
-use super::falling::{Remark, kept};
 use crate::catalog::Catalog;
+use crate::parsed::defining::falling::{Remark, kept};
 use crate::parsed::text::Text;
 
 /// A statement that makes a table like others, as `CREATE TABLE … (LIKE …)` does.
@@ -19,7 +19,7 @@ pub struct Likened<'a> {
 
 impl<'a> Likened<'a> {
     /// The one that `text` says as `table`.
-    pub(super) const fn new(text: &'a Text, table: &'a LikeTable) -> Self {
+    pub(in crate::parsed::defining) const fn new(text: &'a Text, table: &'a LikeTable) -> Self {
         Self { text, table }
     }
 

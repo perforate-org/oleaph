@@ -9,8 +9,8 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Answers, Call, Deadline, Destinations, Fetched, Interpreted, Metered, Outcome, Request, Stamp,
-    Version, Wanted,
+    Answers, Call, Chance, Deadline, Destinations, Fetched, Interpreted, Metered, Outcome, Request,
+    Stamp, Version, Wanted,
 };
 use oleaph_watches::Footing;
 
@@ -52,13 +52,17 @@ pub(crate) struct Fetching<'call> {
 
 impl<'call> Fetching<'call> {
     /// `call` of an app, made at `now`, whose requests `fetches`
-    /// sends.
-    pub(crate) fn new(fetches: &'call dyn Fetches, call: Call, now: Deadline) -> Self {
+    /// sends, and which draws of `chance` each time it is made.
+    pub(crate) fn new(
+        fetches: &'call dyn Fetches,
+        (call, chance): (Call, Chance),
+        now: Deadline,
+    ) -> Self {
         Self {
             fetches,
             call,
             until: now.after(LASTS),
-            answers: Answers::default(),
+            answers: Answers::from(chance),
             footing: Footing::New,
             stopped_on: None,
         }

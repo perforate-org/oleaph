@@ -354,9 +354,11 @@ const NOT_OWNED: &str = "only its owner speaks on a WebSocket";
 const UNHEARD: &str = "a call does not say what others answered it";
 
 /// Whether `call` says more of who makes it than that its sender does, or no
-/// one: who signed the request it carries, what brought it, or the daemon.
+/// one: who signed the request it carries, what brought it, or the daemon; or
+/// that a shard gave it a random value.
 fn claims(call: &Call) -> bool {
-    call.proof().is_some() || call.cause().is_some() || call.by_daemon().is_some()
+    let said = call.proof().is_some() || call.cause().is_some() || call.by_daemon().is_some();
+    said || call.is_by_shard()
 }
 
 /// Whether `call` names `sender` as its caller, or no one.

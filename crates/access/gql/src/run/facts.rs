@@ -51,9 +51,10 @@ use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::alteration::Moving;
-use crate::catalog::table::reference::Reference;
-use crate::catalog::table::reference::timing::Timed;
+use crate::catalog::table::constraint::reference::Reference;
+use crate::catalog::table::constraint::timing::Timed;
 use crate::catalog::table::rules::{self, Breach, Doubt, Rule, Why};
+use crate::catalog::table::view::reactions::Reactions;
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
@@ -83,6 +84,8 @@ pub(crate) struct Facts {
     fresh: BTreeSet<IndexId>,
     /// What the changes are to keep to.
     tables: Tables,
+    /// What the triggers of those do to what is changed.
+    reactions: Arc<Reactions>,
     /// What was written and not yet held against the tables.
     touched: Touched,
     /// What the vertices were that were written since rows were last held
@@ -162,6 +165,21 @@ impl Facts {
     /// These, for a query whose parameters have the values `given`.
     pub(super) fn for_given(self, given: Given) -> Self {
         Self { given, ..self }
+    }
+
+    /// The values of all its parameters.
+    pub(super) fn all_given(&self) -> &BTreeMap<String, Value> {
+        self.given.all()
+    }
+
+    /// These, where the triggers do what `reactions` say.
+    pub(crate) fn reacting(self, reactions: Arc<Reactions>) -> Self {
+        Self { reactions, ..self }
+    }
+
+    /// What the triggers of the tables do to what is changed.
+    pub(crate) fn reactions(&self) -> Arc<Reactions> {
+        Arc::clone(&self.reactions)
     }
 
     /// These, for a query that takes its memory of `room`.

@@ -160,3 +160,43 @@ quote = "With `NOT VALID`, a check or a foreign key binds the rows that are writ
 [[spec]]
 target = "docs/tables.md#changing-a-table-that-is-in-use"
 quote = "With `USING INDEX`, a unique index that is there becomes a key of its table, as in `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function is called wherever an expression may be, and does what its query says."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function opens nothing up: whoever calls it needs the permissions that the tables ask for."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function that something calls stays."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function that gives the rows of a table goes with the table."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function in PL/pgSQL gives what its steps come to, one after another."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "What one raises fails the statement, with the message that it says."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "A trigger sees each row before it is written, and what it makes of the row is what is written."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "Nothing is done to a row of which one returns `NULL`."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "The triggers of a table see it in the order of their names, each as the one before left it."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "Whether a row is there already goes by what the triggers make of the new one."

@@ -7,7 +7,9 @@ use leaph_gql::ast::Enumeration;
 use leaph_sql::View;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
+use crate::catalog::Catalog;
 use crate::catalog::name::Name;
+use crate::catalog::table::view::lent::Lent;
 
 /// Queries that are read by names, and types, which nothing else in the space knows of:
 /// most texts have none.
@@ -20,6 +22,8 @@ struct Known {
     views: BTreeMap<Name, Shown>,
     /// The labels of each type.
     types: BTreeMap<Name, Vec<String>>,
+    /// The functions, and more types.
+    lent: Option<Lent>,
 }
 
 /// A query, and what the columns of its rows are called.
@@ -46,6 +50,19 @@ impl Beside {
         self
     }
 
+    /// These, and what is `lent`.
+    pub(super) fn borrowing(mut self, lent: Lent) -> Self {
+        if !lent.is_empty() {
+            self.0.get_or_insert_default().lent = Some(lent);
+        }
+        self
+    }
+
+    /// What is lent to the text, as a catalog.
+    pub(crate) fn lent(&self) -> Option<&Catalog> {
+        Some(self.0.as_ref()?.lent.as_ref()?.catalog())
+    }
+
     /// Whether there are none.
     pub(crate) const fn is_empty(&self) -> bool {
         self.0.is_none()
@@ -69,7 +86,8 @@ impl Beside {
         Some(Enumeration::new(name.to_string(), labels.clone()))
     }
 
-    /// Appends `views | types`, each `count u32 | (name | …)*`: of a view its query and its
+    /// Appends `views | types | is_lent u8 | lent?`, each of the first two
+    /// `count u32 | (name | …)*`: of a view its query and its
     /// columns, and of a type its labels, all of which are `count u32 | text*`.
     /// Nothing is of none.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -87,7 +105,11 @@ impl Beside {
             name.encode(out)?;
             put_texts(out, labels)?;
         }
-        Ok(())
+        out.push(u8::from(known.lent.is_some()));
+        known
+            .lent
+            .iter()
+            .try_for_each(|lent| put_bytes(out, lent.bytes()))
     }
 
     /// Reads what [`Self::encode`] wrote.
@@ -102,6 +124,11 @@ impl Beside {
             let name = Name::decode(reader)?;
             let _before = known.types.insert(name, texts(reader)?);
         }
+        known.lent = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(Lent::decode(reader.bytes()?)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         Ok(Self(Some(Box::new(known))))
     }
 }

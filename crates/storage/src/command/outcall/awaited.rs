@@ -15,6 +15,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use super::{Fetched, Request, put_fetched, read_fetched};
 use crate::across::Deadline;
+use crate::command::body::Chance;
 use crate::error::{Error, Result};
 
 /// What a call fails with that awaits the answer to an HTTP request where
@@ -142,17 +143,23 @@ impl Wanted {
     }
 }
 
-/// The answers a call carries to the requests it sent, and when it was first
-/// run, once it sent any.
+/// The answers a call carries to the requests it sent, when it was first
+/// run, once it sent any, and what all its runs draw of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answers {
     began: Option<Deadline>,
     /// The fuel that the runs before this one burned.
     burned: u64,
     heard: Vec<(Want, Deadline, Fetched)>,
+    chance: Option<Chance>,
 }
 
 impl Answers {
+    /// What the runs of the call draw of, if that was chosen for them.
+    pub(crate) const fn chance(&self) -> Option<Chance> {
+        self.chance
+    }
+
     /// The moment the call was first run at, which it draws by and its clock
     /// begins at, if it ran before.
     #[must_use]
@@ -187,18 +194,17 @@ impl Answers {
     }
 
     /// Appends `0` for a call that has none, or `1`, then `0` or `1 | began`,
-    /// then `burned u64 | count u32 | (digest | nth u32 | at | fetched)*`.
+    /// then `burned u64`, then `0` or `1 | chance`,
+    /// then `count u32 | (digest | nth u32 | at | fetched)*`.
     pub(crate) fn put(answers: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
         let Some(told) = answers else {
             out.push(0);
             return Ok(());
         };
         out.push(1);
-        out.push(u8::from(told.began.is_some()));
-        if let Some(began) = told.began {
-            began.encode(out);
-        }
+        put_any(told.began, Deadline::encode, out);
         out.extend_from_slice(&told.burned.to_le_bytes());
+        put_any(told.chance, |chance, to| chance.encode(to), out);
         let count = u32::try_from(told.heard.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
         for (want, at, fetched) in &told.heard {
@@ -219,6 +225,9 @@ impl Answers {
             .then(|| Deadline::decode(reader))
             .transpose()?;
         let burned = reader.read()?;
+        let chance = is_there(reader)?
+            .then(|| Chance::decode(reader))
+            .transpose()?;
         let mut heard = Vec::new();
         for _ in 0..reader.read::<u32>()? {
             let want = Want {
@@ -233,7 +242,19 @@ impl Answers {
             began,
             burned,
             heard,
+            chance,
         }))
+    }
+}
+
+/// None yet, of a call whose runs all draw of this, which whoever sends its
+/// requests alone knows.
+impl From<Chance> for Answers {
+    fn from(chance: Chance) -> Self {
+        Self {
+            chance: Some(chance),
+            ..Self::default()
+        }
     }
 }
 
@@ -286,6 +307,14 @@ impl Asking {
     pub fn wanted(&mut self) -> Option<Wanted> {
         let wanted = std::mem::take(&mut self.wanted);
         (!wanted.is_empty()).then(|| Wanted::new(wanted))
+    }
+}
+
+/// Appends `0` for none, or `1` and what `encode` appends of `any`.
+fn put_any<T>(any: Option<T>, encode: impl FnOnce(T, &mut Vec<u8>), out: &mut Vec<u8>) {
+    out.push(u8::from(any.is_some()));
+    if let Some(there) = any {
+        encode(there, out);
     }
 }
 

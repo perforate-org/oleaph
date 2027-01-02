@@ -19,7 +19,7 @@ pub use self::imports::{
 };
 pub(crate) use self::ledger::Course;
 pub(crate) use self::ledger::{Coming, Rehearsed, Rehearsing, Stood, Tries, take_done};
-pub(crate) use self::ledger::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
+pub(crate) use self::ledger::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, Waited};
 pub use self::ledger::{Ledger, Parted, Settled, Unwhole, reunite};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};

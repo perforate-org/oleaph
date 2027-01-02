@@ -217,6 +217,118 @@ has permissions of its own. Only `REFRESH` changes its rows.
 
 It is not refreshed by itself.
 
+## Functions
+
+```sql
+CREATE FUNCTION full_name(first TEXT, last TEXT DEFAULT '') RETURNS TEXT
+  LANGUAGE sql AS $$ SELECT trim(first || ' ' || last) $$;
+SELECT full_name('Ann', 'Lee'), full_name(last => 'Lee', first => 'Ann');
+DROP FUNCTION full_name(TEXT, TEXT);
+```
+
+A function that is written in SQL is one query. A function is called wherever an expression may be,
+and does what its query says. That query is read in the place of the call, together with what the
+statement asks: nothing is run row by row, and a statement goes by the same indexes as if it said
+the query itself. Functions may have the same name when they take values of other types.
+
+- **It goes by the tables as they are.** What a function reads and calls is looked for when it is
+  called. So a table may be dropped that a function reads.
+- **It shows what the caller may see.** A function opens nothing up: whoever calls it needs the
+  permissions that the tables ask for.
+- **What calls it keeps it.** A function that something calls stays. What calls it may be a view, a
+  default, a `CHECK`, a computed column, an index or a domain. `DROP FUNCTION … CASCADE` drops that
+  too. A domain whose `CHECK` calls it goes on without that `CHECK`.
+- **The rows of a table go with it.** A function that gives the rows of a table goes with the table.
+  `DROP TABLE` is refused while there is one, and `CASCADE` drops it too. Once the table has another
+  column, the query has to give that as well.
+- **A new one changes nothing that is there.** A function is refused if a view or a table that is
+  there would call it from then on instead of another of the same name.
+
+`CREATE OR REPLACE FUNCTION` changes what it does. Values that are kept, as those of computed columns
+and indexes, stay as they were until their rows are written, so an index should call only functions
+that are `IMMUTABLE`. Oleaph does not check that they are.
+
+A statement that changes a temporary table may call functions as well. What a default of a temporary
+table calls is the function as it was when the table was made, and may not read a table.
+
+A function may give rows, and is then read like a table:
+
+```sql
+CREATE FUNCTION older(than INT) RETURNS TABLE (name TEXT, age INT)
+  LANGUAGE sql AS $$ SELECT name, age FROM person WHERE age > than $$;
+SELECT o.name FROM older(30) AS o ORDER BY o.age;
+```
+
+`RETURNS SETOF person` gives rows like those of a table, and `RETURNS SETOF INT` one value a row. A
+condition on what is read from a function is a condition on the tables that the function reads.
+
+A function may also be written as steps, in PL/pgSQL:
+
+```sql
+CREATE FUNCTION share(part INT, whole INT) RETURNS TEXT LANGUAGE plpgsql AS $$
+DECLARE
+  percent INT;
+BEGIN
+  IF whole = 0 THEN
+    RAISE EXCEPTION 'nothing has no parts' USING HINT = 'Say a whole that is not 0.';
+  END IF;
+  percent := 100 * part / whole;
+  RETURN percent || '%';
+END $$;
+SELECT share(1, 4);
+```
+
+A function in PL/pgSQL gives what its steps come to, one after another. They are read as one query
+too, so a call of such a function costs no more than what it reads. What one raises fails the
+statement, with the message that it says. Names are looked for when the function is declared, so
+one that reads a table that is not there is refused at once. Where a variable and a column of a
+query have the same name, the column is meant.
+
+Steps may declare variables and give them values, choose by `IF` and `CASE`, read a row with
+`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. Loops, `EXCEPTION` and statements that
+write are not supported in functions yet.
+
+Functions in other languages, `OUT` parameters and procedures are not supported.
+
+## Triggers
+
+```sql
+CREATE TABLE post (id INT PRIMARY KEY, title TEXT, changed TIMESTAMPTZ);
+CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF trim(NEW.title) = '' THEN
+    RAISE EXCEPTION 'a post needs a title';
+  END IF;
+  NEW.changed := now();
+  RETURN NEW;
+END $$;
+CREATE TRIGGER touch BEFORE INSERT OR UPDATE ON post
+  FOR EACH ROW EXECUTE FUNCTION touch();
+```
+
+A trigger sees each row before it is written, and what it makes of the row is what is written.
+Nothing is done to a row of which one returns `NULL`. The triggers of a table see it in the order of
+their names, each as the one before left it. Whether a row is there already goes by what the
+triggers make of the new one. `ON CONFLICT` looks for that, and `excluded` has it.
+
+What the triggers of a table do is worked out as rows are written, as defaults and computed columns
+are, so a trigger costs no more trips to the graph. Triggers see what GQL writes too, and the
+rows that a foreign key has go or change with others.
+
+- **They go by what there is.** A trigger is read again as rows are written, by the function and the
+  columns that are there by then. Once one of them has another name or is gone, writing rows is
+  refused until the function says so too.
+- **They tell nothing that is hidden.** Someone may write a row of which a trigger reads more than they
+  may see. It is written as the trigger has it, but `RETURNING` is refused then.
+- **They do not see what is done to a table at once.** That is `TRUNCATE`, `DROP TABLE` and
+  `ALTER TABLE`. Programs that change the graph without a query do not meet triggers either.
+- **The rows of `INSERT … ON CONFLICT` in GQL are looked for first.** There the triggers see a row
+  once it is known to be new.
+
+`WHEN (…)`, `UPDATE OF …`, arguments and `TG_OP` and its like work as in PostgreSQL. Only triggers
+`BEFORE … FOR EACH ROW` are supported, whose functions do nothing but work out the row: one that asks
+or changes tables, or draws a number or a UUID, is refused.
+
 ## Schemas
 
 ```sql

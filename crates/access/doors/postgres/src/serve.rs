@@ -7,9 +7,11 @@
 
 use std::io;
 use std::net::IpAddr;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use oleaph_client::Shards;
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_doors::{Amid, Door, Ends, Load, Network};
@@ -227,19 +229,30 @@ async fn serve_one<S: Shards>(line: Line, mut connection: Connection<'_, S>) -> 
 async fn answer<S: Shards>(line: Line, connection: &mut Connection<'_, S>) -> io::Result<Replies> {
     let (mut line, mut replies) = line.parted();
     loop {
-        tokio::select! {
-            stirs = line.stirs() => stirs?,
-            heard = connection.hear() => {
-                replies.told(&heard);
-                if let Err(lost) = connection.check() {
-                    replies.refused(&lost);
-                    return Ok(replies);
+        let mut coming = pin!(line.messages());
+        let mut tires = Box::pin(connection.tires());
+        let came = loop {
+            tokio::select! {
+                came = &mut coming => break came?,
+                heard = connection.hear() => {
+                    replies.told(&heard);
+                    if let Err(lost) = connection.check() {
+                        replies.refused(&lost);
+                        return Ok(replies);
+                    }
                 }
-                replies.send().await?;
-                continue;
+                why = &mut tires => {
+                    // What it waits for is of a type too deep for this one.
+                    let told: BoxFuture<'_, After> = Box::pin(connection.tire(why, &mut replies));
+                    if told.await == After::Close {
+                        return Ok(replies);
+                    }
+                    tires = Box::pin(connection.tires());
+                }
             }
-        }
-        let Came { messages, broken } = line.messages().await?;
+            replies.send().await?;
+        };
+        let Came { messages, broken } = came;
         if let Err(lost) = connection.check() {
             replies.refused(&lost);
             return Ok(replies);

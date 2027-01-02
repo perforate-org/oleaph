@@ -28,6 +28,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |
 | [`settle`](settle/README.md) | Can a `bft` member that fell behind always get what it is missing? |
 | [`consent`](consent/README.md) | Does a change of a `bft` committee always complete, though some members lie and others are far away? |
+| [`beacon`](beacon/README.md) | Can the committee of a `bft` shard draw random values that nobody knows before the calls that use them have their place? |
 
 ### Transactions and reads across shards
 

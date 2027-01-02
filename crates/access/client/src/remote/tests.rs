@@ -1198,7 +1198,7 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
                 &super::answering::calling::Tracing::Untold,
             ),
             &call,
-            Deadline::ZERO,
+            (Deadline::ZERO, oleaph_storage::Chance::Call),
         )
     });
     let outcome = on_the_state.now_or_never().unwrap().unwrap();
@@ -1257,7 +1257,7 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
                     &super::answering::calling::Tracing::Untold,
                 ),
                 &call,
-                Deadline::ZERO,
+                (Deadline::ZERO, oleaph_storage::Chance::Call),
             )
         });
         let outcome = on_the_state.now_or_never().unwrap().unwrap();
@@ -1274,6 +1274,16 @@ fn a_query_burns_what_a_call_that_only_reads_may() {
     let given = queried(&replica, at, NOW, ("given", &[]));
     let given = replied(given);
     assert!(given.starts_with("5000000000 ByCaller"), "{given}");
+}
+
+#[test]
+fn a_call_that_its_leader_alone_answers_draws_what_nobody_knows() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let before = applied(&replica);
+    let call = crate::fixture::call("draw", &[]);
+    let drawn = ask(&replica, Call::Propose(Command::Call(call)));
+    assert_eq!(replied(drawn), "Drawn");
+    assert_eq!(applied(&replica), before, "nothing went through the log");
 }
 
 /// `replica`, with the app installed, whose body is `body`.
@@ -1302,6 +1312,27 @@ fn queried(replica: &Fake, at: Version, now: u64, (name, args): (&str, &[&str]))
         )
         .now_or_never()
         .unwrap()
+}
+
+#[test]
+fn a_query_draws_of_what_whoever_asks_it_chose() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let drawn = |chance| {
+        let call = crate::fixture::call("draw", &[]).with_access(oleaph_storage::Access::Read);
+        let now = Deadline::from_millis(NOW);
+        let query = Query::new(applied(&replica), now, call).unwrap();
+        let query = query.drawing_from(chance);
+        let answer = query.answer(&replica, oleaph_storage::Searched::NONE, now);
+        match answer.now_or_never().unwrap() {
+            Reply::Applied(Outcome::Called { reply, .. }) => Ok(reply.into_bytes()),
+            Reply::Applied(Outcome::Aborted(abort)) => Err(abort),
+            other @ (Reply::Map { .. } | _) => panic!("{other:?}"),
+        }
+    };
+    let chosen = oleaph_storage::Chance::Drawn([7; 32]);
+    assert_eq!(drawn(chosen), Ok(b"Drawn".to_vec()));
+    let none = oleaph_storage::Chance::Missing;
+    assert_eq!(drawn(none), Err(Abort::Undrawn));
 }
 
 #[test]

@@ -40,6 +40,7 @@ use oleaph_crypto::merkle::Digest;
 
 mod change;
 mod changes;
+mod draws;
 mod presence;
 mod record;
 mod settle;
@@ -260,6 +261,9 @@ impl Table {
         let sends = done.sends().iter().cloned();
         self.flights
             .extend(sends.map(|(to, message)| (from, to, message)));
+        let handed = done.handouts().iter();
+        let handed = handed.filter_map(|handout| Some((from, handout.to(), handout.make()?)));
+        self.flights.extend(handed);
         self.settled[seat].extend(done.settled().iter().cloned());
         self.ledgers.push(self.members[seat].applied());
         // A member's blocks say it applied a ledger it did apply.
@@ -1261,16 +1265,16 @@ fn a_member_that_its_blocks_bring_on_takes_no_state() {
         let done = by.handle(Time::new(1), told).unwrap();
         parts(done.sends())
     };
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     assert_eq!(hear(member), 0, "one that comes late");
     member.waits = Waits::default();
     assert_eq!(hear(member), 1, "it asks for the manifest");
     // It lets that rest while the blocks come, and then goes on.
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     assert_eq!(parts(&member.take_on()), 0);
     member.waits = Waits::default();
     assert_eq!(parts(&member.take_on()), 1);
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     member.handed.0 = kept;
     assert_eq!(parts(&member.take_on()), 0);
     member.waits = Waits::default();
@@ -1282,7 +1286,7 @@ fn a_member_that_its_blocks_bring_on_takes_no_state() {
         .handle(Time::new(1), Told::Heard(NodeId::new(1), ended))
         .unwrap();
     assert!(!member.ahead.is_empty());
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     assert_eq!(hear(member), 1);
 }
 

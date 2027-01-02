@@ -14,8 +14,8 @@ use oleaph_consensus::Replicated;
 use oleaph_logs::RequestId;
 use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, Call, Command, Deadline, Graphing, Interpreted, Kept, LogEntry, Medium, Outcome,
-    Prepare, Stamp, Touches,
+    Abort, Access, Call, Chance, Command, Deadline, Graphing, Interpreted, Kept, LogEntry, Medium,
+    Outcome, Prepare, Stamp, Touches,
 };
 use oleaph_watches::{Claim, Flight, Holds, Patience};
 
@@ -249,7 +249,12 @@ impl<R: Replicated> Leader<'_, R> {
 
     /// Tries the call `asked`, which comes back with what it came to.
     async fn tried(&self, asked: Call, tracing: Tracing) -> Result<(Tried, Call), Reply> {
-        let moment = self.replica.moment();
+        // It answers alone, so what the call draws is to be nobody's to know.
+        let chance = match asked.fresh_chance() {
+            Ok(chance) => chance,
+            Err(error) => return Err(failed(oleaph_consensus::Error::Failed(Box::new(error)))),
+        };
+        let moment = (self.replica.moment(), chance);
         let whose = asked.whose(self.replica.shard().space().get());
         let beside = self.beside.clone();
         let read = self
@@ -324,13 +329,13 @@ pub(crate) fn late(
 }
 
 /// What `call` comes to on the newest values of `state`, judged at `moment` or
-/// later, if it writes nothing there: [`Tried::Writes`] when it would write, or
+/// later and drawing from `chance`, if it writes nothing there: [`Tried::Writes`] when it would write, or
 /// may and a transaction is prepared there.
 pub(in crate::remote) fn unwritten_call<M: Medium>(
     state: Reading<'_, M>,
     (beside, tracing): (&Beside, &Tracing),
     call: &Call,
-    moment: Deadline,
+    (moment, chance): (Deadline, Chance),
 ) -> Result<Tried, M::Error> {
     let kv = state.kv();
     if kv.is_locked() && call.access() == Access::Write && call.answers().is_none() {
@@ -342,11 +347,11 @@ pub(in crate::remote) fn unwritten_call<M: Medium>(
     if beside.keeps(state, call) && kv.is_clear() {
         let graph = query::Graphed::Version(kv.version());
         let seen = (kv.latest_by(moment), graph);
-        return query::read((state, beside), call, seen, moment);
+        return query::read((state, beside), call, seen, (moment, chance));
     }
     let graph: &mut (dyn Graphing + Send) = &mut state.sketch();
     let kept = match kv.resolve(call, moment)? {
-        Ok(resolved) => answering(state, beside, resolved, call),
+        Ok(resolved) => answering(state, beside, resolved.drawing_from(chance), call),
         Err(abort) => return Ok(Tried::Came(Outcome::Aborted(abort))),
     };
     let kept = match tracing {

@@ -25,7 +25,7 @@ use crate::backup::Backup;
 use crate::config::Drive;
 use crate::layout::Layout;
 use crate::proposal::Proposal;
-use crate::replica::cft::machine::herald::testing::{chat, install, say};
+use crate::replica::cft::machine::herald::testing::{DRAWN, chat, install, say};
 use crate::replica::cft::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
 use crate::replica::cft::order::Order;
 use crate::snapshot::SnapshotBytes;
@@ -298,6 +298,26 @@ fn a_shard_is_rewound_to_between_two_writes() {
         let value = values(&backup)[&(false, "a".to_owned())].clone();
         assert_eq!(value.as_deref(), expected.map(str::as_bytes), "to {to}");
     }
+}
+
+/// What a call drew from is in the log, so a rewind comes to the same.
+#[test]
+fn a_call_that_drew_random_values_draws_the_same_when_rewound() {
+    let mut cluster = Cluster::new();
+    let live = cluster.live(FIRST);
+    let _installed = live.order(install(), 10);
+    let called = live.order(say("draw"), 20);
+    assert!(matches!(called, Some(Outcome::Called { .. })), "{called:?}");
+    let drawn = cluster.shards[&FIRST].machine.read(|state| {
+        let value = state.kv().get(DRAWN.as_bytes()).unwrap();
+        value.map(Cow::into_owned).unwrap()
+    });
+    assert_eq!(drawn.len(), 32, "from the bytes of the log: {drawn:?}");
+    cluster.close();
+    let backup = cluster.rewound(20).finish().unwrap();
+    let first = backup.shards().find(|state| state.shard().id() == FIRST);
+    let again = first.unwrap().kv().get(DRAWN.as_bytes()).unwrap();
+    assert_eq!(again.as_deref(), Some(drawn.as_slice()));
 }
 
 #[test]

@@ -139,7 +139,12 @@ default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
   `current_setting`. Another name that PostgreSQL does not have fails with `42704`.
 - `statement_timeout` stops a statement that runs longer with `57014`, as Ctrl-C in `psql` does, and
   nothing of it is changed. One that is busy with many rows stops once it is through with them. A
-  `CREATE` or `ALTER` outside of a transaction goes on to its end. `COPY` is not timed.
+  `CREATE` or `ALTER` outside of a transaction goes on to its end. The time of a `COPY` includes
+  that in which the client sends its rows.
+- `idle_session_timeout` ends a connection whose client asks for nothing with `57P05`,
+  `idle_in_transaction_session_timeout` one that leaves a transaction open with `25P03`, and
+  `transaction_timeout` one whose transaction takes longer with `25P04`. What the transaction did
+  is undone, and the locks of the connection are free.
 - The settings by which PostgreSQL plans and logs, such as `work_mem`, are taken with a notice that
   they change nothing.
 
@@ -240,4 +245,4 @@ others. That changes three things:
 
 ## Not supported yet
 
-Triggers and functions of your own, among others that [What works in SQL](support/sql.md) lists.
+Triggers and functions in PL/pgSQL, among others that [What works in SQL](support/sql.md) lists.

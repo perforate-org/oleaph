@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 
+use oleaph_beacon::Talk;
 use oleaph_consensus::NodeId;
 use proptest::prelude::*;
 
@@ -12,7 +13,7 @@ use crate::dag::{
     Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Lean,
     Nonce, Parcel, Payload, Round, Stated,
 };
-use crate::fixture::{closed_to, key, vouchers};
+use crate::fixture::{closed_to, dealt, key, vouchers};
 use crate::replica::{Ledger, Portion};
 use crate::view::{Epoch, Time};
 use oleaph_crypto::merkle::{Digest, Path, Twig};
@@ -162,6 +163,7 @@ impl Table {
             | Message::Stays(_)
             | Message::Post(_)
             | Message::Succeeded(_)
+            | Message::Talk(_)
             | Message::Awaits => {}
         }
     }
@@ -515,7 +517,7 @@ fn a_member_far_behind_asks_by_name_for_what_comes_next_once_no_burst_brings_it_
     assert_eq!(named(&waits, &table.cores[3]), BTreeSet::from([29, 68, 70]));
     assert!(!waits.is_brought_on(&table.cores[3]));
     // One that keeps up goes on too, and asks for what it lacks.
-    let mut abreast = Waits::leapt();
+    let mut abreast = Waits::leapt(0);
     assert_eq!(
         named(&abreast, &table.cores[0]),
         BTreeSet::from([29, 68, 70, 99])
@@ -529,17 +531,25 @@ fn a_member_far_behind_asks_by_name_for_what_comes_next_once_no_burst_brings_it_
 
 #[test]
 fn blocks_that_bring_a_member_on_too_slowly_do_so_for_so_long_only() {
+    for (took, last) in [(0, 64), (60, 64), (70, 74)] {
+        climbs_for_as_long(took, last);
+    }
+}
+
+/// Has a member that took a state for `took` beats go by blocks that bring it on
+/// by a round a beat: it does up to the round before `last`, and then no more.
+fn climbs_for_as_long(took: u32, last: u64) {
     let mut table = left_behind(150);
     let far = [0, 1].map(|seat| {
         let block = block_of(&table.cores[0], seat, Round::new(145)).unwrap();
         Event::Received(Box::new(block.clone()))
     });
     let _step = table.cores[3].handle_all(far);
-    let mut waits = Waits::leapt();
+    let mut waits = Waits::leapt(took);
     let beat = |of: &mut Waits, core: &Core| {
         let _asks = of.late(core, Time::ZERO, Time::ZERO);
     };
-    for round in 4..64 {
+    for round in 4..last {
         assert!(waits.is_brought_on(&table.cores[3]), "round {round}");
         bring(&mut table, round);
         beat(&mut waits, &table.cores[3]);
@@ -549,10 +559,10 @@ fn blocks_that_bring_a_member_on_too_slowly_do_so_for_so_long_only() {
     for _ in 0..3 {
         beat(&mut waits, &table.cores[3]);
     }
-    bring(&mut table, 64);
+    bring(&mut table, last);
     assert!(!waits.is_brought_on(&table.cores[3]));
     // Once it is near the others it does.
-    for round in 65..=114 {
+    for round in (last..=114).skip(1) {
         bring(&mut table, round);
     }
     assert!(!table.cores[3].lags());
@@ -639,6 +649,24 @@ fn a_member_asks_for_what_a_block_refers_to_and_is_answered() {
     assert_eq!(answer(&table.cores[0], &Message::All(Round::new(99))), None);
 }
 
+/// `message` reads as it was written, neither with more nor with less.
+fn reads_back(message: Message) {
+    let mut bytes = Vec::new();
+    message.encode(&mut bytes).unwrap();
+    assert_eq!(Message::decode(&bytes), Ok(message));
+    bytes.push(0);
+    assert!(Message::decode(&bytes).is_err());
+    let _two = (bytes.pop(), bytes.pop());
+    assert!(Message::decode(&bytes).is_err());
+}
+
+#[test]
+fn what_members_say_of_their_secrets_reads_as_it_was_written() {
+    let (root, hands) = dealt(3);
+    reads_back(Message::Talk(Talk::Hand(root, Box::new(hands[1].clone()))));
+    reads_back(Message::Talk(Talk::Unopened(Vec::new())));
+}
+
 #[test]
 fn a_message_reads_as_it_was_written() {
     let mut table = Table::new();
@@ -704,14 +732,7 @@ fn a_message_reads_as_it_was_written() {
         Message::Need(load(1).named()),
         Message::Need(Carried::new(u32::MAX, Digest::new([0xFF; 32]))),
     ] {
-        let mut bytes = Vec::new();
-        message.encode(&mut bytes).unwrap();
-        assert_eq!(Message::decode(&bytes), Ok(message));
-        // Neither more nor less.
-        bytes.push(0);
-        assert!(Message::decode(&bytes).is_err());
-        bytes.truncate(bytes.len() - 2);
-        assert!(Message::decode(&bytes).is_err());
+        reads_back(message);
     }
     assert!(Message::decode(&[19]).is_err(), "no such message");
     // A part is the manifest, a chunk or some of the keys.

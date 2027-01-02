@@ -71,12 +71,11 @@ const TRAIL: u64 = 1 << 20;
 /// When the tests' ingresses expire.
 const EXPIRY: u64 = 1_000_000_000;
 
+mod apps;
 mod crowded;
 mod held;
 mod hosts;
-mod letters;
 mod lost;
-mod publishing;
 
 /// When the nodes of a test have the shards that splits made on disk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1924,7 +1923,6 @@ mod overdue;
 mod owed;
 mod pledges;
 mod renew;
-mod rollouts;
 mod sharing;
 mod split;
 mod strays;

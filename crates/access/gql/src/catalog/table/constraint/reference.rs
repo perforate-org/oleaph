@@ -1,18 +1,15 @@
 //! The columns by which the rows of a table name rows of a table.
 
-pub(crate) mod key;
-pub(crate) mod timing;
-
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
-use super::choice;
 use super::condition::Binds;
-use super::{Rows, Table, Tables};
 use crate::catalog::index::by::By;
 use crate::catalog::index::{Index, Indexes, Phase, Purpose};
 use crate::catalog::name::Name;
+use crate::catalog::table::choice;
+use crate::catalog::table::{Rows, Table, Tables};
 
 /// What becomes of a row when the one that it names goes, or gets another key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +90,7 @@ impl Reference {
     }
 
     /// It, called `name`.
-    pub(super) fn called(&self, name: Name) -> Self {
+    pub(in crate::catalog::table) fn called(&self, name: Name) -> Self {
         Self {
             name,
             ..self.clone()
@@ -101,12 +98,12 @@ impl Reference {
     }
 
     /// It, naming rows that have the label `to`.
-    pub(super) fn naming(&self, to: NodeLabel) -> Self {
+    pub(in crate::catalog::table) fn naming(&self, to: NodeLabel) -> Self {
         Self { to, ..self.clone() }
     }
 
     /// It, of the columns `by`, held against those of `key`.
-    pub(super) fn over(&self, by: By, key: By) -> Self {
+    pub(in crate::catalog::table) fn over(&self, by: By, key: By) -> Self {
         Self {
             by,
             key,
@@ -146,7 +143,7 @@ impl Reference {
     }
 
     /// It, which `binds` those.
-    pub(super) fn binding(&self, binds: Binds) -> Self {
+    pub(in crate::catalog::table) fn binding(&self, binds: Binds) -> Self {
         Self {
             binds,
             ..self.clone()
@@ -166,7 +163,7 @@ impl Reference {
 
     /// Appends `name | by | to u16 | key | on_delete u8 | on_update u8 |
     /// checked u8 | binds u8`.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.name.encode(out)?;
         self.by.encode(out)?;
         out.extend_from_slice(&self.to.id().to_le_bytes());
@@ -182,7 +179,7 @@ impl Reference {
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             name: Name::decode(reader)?,
             by: By::decode(reader)?,

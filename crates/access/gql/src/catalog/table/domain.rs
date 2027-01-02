@@ -21,6 +21,8 @@ pub struct Check {
     written: String,
     /// The types of the space that it names.
     types: Vec<Name>,
+    /// What the functions are called that it calls.
+    calls: BTreeSet<Name>,
 }
 
 impl Check {
@@ -30,7 +32,18 @@ impl Check {
             name,
             written,
             types,
+            calls: BTreeSet::new(),
         }
+    }
+
+    /// It, which calls functions that are called `calls`.
+    pub(crate) fn calling(self, calls: BTreeSet<Name>) -> Self {
+        Self { calls, ..self }
+    }
+
+    /// What the functions are called that it calls.
+    pub(crate) const fn calls(&self) -> &BTreeSet<Name> {
+        &self.calls
     }
 
     /// What it is called.
@@ -100,6 +113,11 @@ impl Domain {
     pub(crate) fn checking(self, mut checks: Vec<Check>) -> Self {
         checks.sort_by(|one, other| one.name.cmp(&other.name));
         Self { checks, ..self }
+    }
+
+    /// One of the same values, of which `checks` alone are not false.
+    pub(crate) fn alone(&self, checks: Vec<Check>) -> Self {
+        Self::new(self.kind.clone(), None).checking(checks)
     }
 
     /// It, whose values are of what is called so in `types`.
@@ -173,7 +191,7 @@ impl Domain {
     }
 
     /// Appends `type | has_over u8 name? | need u8 | has_preset u8 preset? | checks
-    /// u32 (name | written | types u32 name*)* | since u64 | said u64`.
+    /// u32 (name | written | types u32 name* | calls u32 name*)* | since u64 | said u64`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.kind.encode(out)?;
         out.push(u8::from(self.over.is_some()));
@@ -192,6 +210,8 @@ impl Domain {
             put_bytes(out, check.written.as_bytes())?;
             put_count(out, check.types.len())?;
             check.types.iter().try_for_each(|of| of.encode(out))?;
+            put_count(out, check.calls.len())?;
+            check.calls.iter().try_for_each(|of| of.encode(out))?;
         }
         out.extend_from_slice(&self.since.to_le_bytes());
         out.extend_from_slice(&self.said.to_le_bytes());
@@ -210,7 +230,9 @@ impl Domain {
             let name = Name::decode(reader)?;
             let written = text(reader)?.to_owned();
             let named = (0..reader.read::<u32>()?).map(|_| Name::decode(reader));
-            Ok(Check::new(name, written, named.collect::<Result<_, _>>()?))
+            let check = Check::new(name, written, named.collect::<Result<_, _>>()?);
+            let calls = (0..reader.read::<u32>()?).map(|_| Name::decode(reader));
+            Ok(check.calling(calls.collect::<Result<_, _>>()?))
         });
         Ok(Self {
             checks: checks.collect::<Result<_, DecodeError>>()?,
@@ -360,6 +382,25 @@ impl Domains {
         Ok(next)
     }
 
+    /// These, and those of `others` that are called as none of these is, each of a version of
+    /// its own after `last`, which is then that of the last one.
+    pub(in crate::catalog::table) fn borrowing(&self, others: &Self, last: &mut u64) -> Self {
+        let new = others.iter().filter(|(name, _)| self.get(name).is_none());
+        let mut all = self.clone();
+        for (name, of) in new {
+            *last = last.saturating_add(1);
+            let since = *last;
+            let _none = all.0.insert(
+                name.clone(),
+                Domain {
+                    since,
+                    ..of.clone()
+                },
+            );
+        }
+        all
+    }
+
     /// These without the one called just `name`.
     pub(in crate::catalog::table) fn without(&self, name: &Name) -> Self {
         let mut fewer = self.clone();
@@ -381,6 +422,14 @@ impl Domains {
             }
         }
         only
+    }
+
+    /// What the functions are called that a value of the types `names` is put to, if they
+    /// are domains.
+    pub(crate) fn calls(&self, names: &BTreeSet<&Name>) -> BTreeSet<Name> {
+        let only = self.only(names);
+        let checks = only.0.values().flat_map(Domain::checks);
+        checks.flat_map(Check::calls).cloned().collect()
     }
 
     /// The types of the space that they go by, domains and others.

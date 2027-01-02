@@ -28,7 +28,7 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Applying, Host, Member, Message, Parting, Round, Standing};
+use oleaph_bft::dag::{Applying, Handout, Host, Member, Message, Parting, Round, Standing};
 use oleaph_bft::{Pace, Parted, Posted};
 use oleaph_client::{Admitted, Call, Reply};
 use oleaph_consensus::{Error, NodeId, Peer};
@@ -61,6 +61,10 @@ pub type BftReplica = oleaph_bft::dag::Replica<Wire>;
 
 /// How many messages wait for one peer before more are dropped.
 const QUEUE: usize = 1024;
+
+/// How many parts of a state wait to be read for one peer before more are
+/// dropped: more than one that lags asks for at once.
+const HANDED: usize = 64;
 
 /// How long one message may take to reach a peer and be taken in.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -244,6 +248,8 @@ type Outbound = (Vec<u8>, Room);
 struct Outlet {
     queue: mpsc::Sender<Outbound>,
     share: Share,
+    /// The parts of a state for it that are yet to be read.
+    handed: mpsc::Sender<Handout>,
 }
 
 impl Outlet {
@@ -252,6 +258,32 @@ impl Outlet {
     fn send(&self, frame: Vec<u8>) {
         if let Some(room) = self.share.room_now(frame.len()) {
             let _queued = self.queue.try_send((frame, room));
+        }
+    }
+}
+
+/// Reads each part of a state of `shard` that `handed` holds for one peer, one
+/// at a time and away from the consensus, and puts it in `queue` once `most`
+/// has room for it.
+async fn read(
+    shard: ShardId,
+    mut handed: mpsc::Receiver<Handout>,
+    (queue, most): (mpsc::Sender<Outbound>, Share),
+) {
+    while let Some(handout) = handed.recv().await {
+        let whose = Whose::of((shard, "states for members that lag"));
+        let made = move || {
+            let message = handout.make()?;
+            frame(shard, &message).ok()
+        };
+        let Ok(made) = oleaph_aside::aside(whose, made).await else {
+            return;
+        };
+        let Some(frame) = made else {
+            continue;
+        };
+        if let Some(room) = most.room(frame.len()).await {
+            let _queued = queue.send((frame, room)).await;
         }
     }
 }
@@ -296,6 +328,13 @@ impl Host for Wire {
         }
     }
 
+    /// Has it read away from the consensus, unless too much for that peer waits.
+    fn hand(&self, handout: Handout) {
+        if let Some(outlet) = self.queues.lock().get(&handout.to()) {
+            let _queued = outlet.handed.try_send(handout);
+        }
+    }
+
     /// Opens a queue to `node` at `peer`, in place of any it had: the
     /// queue it replaces closes, and its task ends.
     fn meet(&self, node: NodeId, peer: &Peer) {
@@ -306,7 +345,14 @@ impl Host for Wire {
         let link = self.quic.connect(node, peer);
         drop(self.runtime.spawn(carry(link, waiting)));
         let share = Share::default();
-        let outlet = Outlet { queue, share };
+        let (handed, parts) = mpsc::channel(HANDED);
+        let on = (queue.clone(), share.clone());
+        drop(self.runtime.spawn(read(self.shard, parts, on)));
+        let outlet = Outlet {
+            queue,
+            share,
+            handed,
+        };
         drop(self.queues.lock().insert(node, outlet));
     }
 
@@ -603,7 +649,12 @@ mod tests {
     async fn frames_past_a_peers_share_are_dropped_until_some_are_sent() {
         let (queue, mut waiting) = mpsc::channel(QUEUE);
         let share = Share::default();
-        let outlet = Outlet { queue, share };
+        let (handed, _parts) = mpsc::channel(1);
+        let outlet = Outlet {
+            queue,
+            share,
+            handed,
+        };
         outlet.send(vec![1; Share::BYTES - 1]);
         outlet.send(vec![2; 2]);
         outlet.send(vec![3; 1]);

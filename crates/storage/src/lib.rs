@@ -54,7 +54,8 @@ mod version;
 pub use across::{Deadline, Moments, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::app::{AppName, BadAppName, is_label};
-pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
+pub use command::body::Chance;
+pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Random, Release, Writing};
 pub use command::call::Caller;
 pub use command::call::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
 pub use command::call::{Call, Callee, Duty, Language, Target};
@@ -129,7 +130,9 @@ pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_rates::Asked as Requests;
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
-pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
+pub use outcome::{
+    Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Pledge, Stale, Unhanded,
+};
 pub use telling::Telling;
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
@@ -148,8 +151,9 @@ pub use state::{
     Keeping, KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium, Memory,
     MemoryRange, Mend, Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes, Older,
     Outgrown, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past,
-    Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing,
-    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials,
-    Tried, Uncut, Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
+    Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Sowing, Sown,
+    Sows, Stage, Standing, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile,
+    Trailing, Trials, Tried, Uncut, Unlisted, Unshown, Versions, View, Witness, Written,
+    fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

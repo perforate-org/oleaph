@@ -178,15 +178,6 @@ impl Line {
         Ok(password.map(|password| password.map(|(password, _)| password)))
     }
 
-    /// Waits until the client says more, or leaves: whoever stops waiting for
-    /// it loses nothing.
-    pub(crate) async fn stirs(&mut self) -> io::Result<()> {
-        if self.rest().is_empty() {
-            let _more = self.more().await?;
-        }
-        Ok(())
-    }
-
     /// The next messages.
     pub(crate) async fn messages(&mut self) -> io::Result<Came> {
         let mut messages = Vec::new();

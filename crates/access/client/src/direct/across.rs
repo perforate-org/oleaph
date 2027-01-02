@@ -7,11 +7,11 @@ use oleaph_logs::RequestId;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Abort, Access, Allowance, Call, Command, Deadline, Kept, Metered, Release, Wanted,
+    Abort, Access, Allowance, Call, Command, Deadline, Kept, Metered, Random, Release, Wanted,
 };
 
-use super::fast::proposed;
-use super::outcome::{called, misrouted, outrun, settled};
+use super::fast::{proposed, refused};
+use super::outcome::{Promised, called, misrouted, outrun, promised, settled};
 use crate::across::ahead::{self, Came, Place};
 use crate::across::paying::{Next, Paying};
 use crate::across::{Coordinator, Ending, Placed, Transacted};
@@ -70,6 +70,9 @@ impl<'shards, S: Shards> Spread<'shards, S> {
     ///
     /// No one shard gives it its place among the others, so here it is
     /// [told apart](Call::told_apart), once for every run.
+    ///
+    /// One that draws random values where its shards trust no coordinator comes to
+    /// nothing at first, and then runs with one that it is given.
     pub(super) async fn run(
         self,
         space: SpaceId,
@@ -110,7 +113,49 @@ impl<'shards, S: Shards> Spread<'shards, S> {
         if let Some(paying) = &mut paying {
             paying.release(shards).await;
         }
+        if told.draw().is_none() && matches!(came, Err(Error::Refused(Abort::Undrawn))) {
+            return self.run_drawn(space, &told).await;
+        }
         came
+    }
+
+    /// Runs `call` of `space`, which draws random values, where its shards trust
+    /// no coordinator: with one that the shard of its first key gives, whose
+    /// members run it too. So what this client does not learn of is uncertain.
+    async fn run_drawn(self, space: SpaceId, call: &Call) -> Result<Metered, Error> {
+        let pledge = match self.pledged(space, call).await? {
+            Promised::Ran(came) => return Ok(came),
+            Promised::Pledged(pledge) => pledge,
+        };
+        let given = call.clone().pledged(&pledge);
+        let went_on = self.run_until((space, &given), &mut None).await;
+        went_on.map_err(|_stopped| Error::Uncertain)
+    }
+
+    /// The random value that the shard of the first key of `call`, of `space`, gives
+    /// it, with the pledge that it runs; or what it came to, if it ran before.
+    async fn pledged(self, space: SpaceId, call: &Call) -> Result<Promised, Error> {
+        let shards = self.shards;
+        let asks = call.clone().drawing(Some(Random::Wanted));
+        let mut pauses = pauses();
+        loop {
+            let home = shards.locate(space, &call.home());
+            let shard = home.ok_or(Error::Unmapped(space))?;
+            let reply = proposed(shards, shard, Command::Call(asks.clone())).await;
+            let error = match reply.and_then(|reply| settled(reply, promised)) {
+                Ok(Ok(promised)) => return Ok(promised),
+                Ok(Err(abort)) => refused(shards, shard, abort).await?,
+                Err(error) => {
+                    let error = misrouted(error)?;
+                    let _shards = shards.refresh_of(space).await;
+                    error
+                }
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            shards.pause(pause).await;
+        }
     }
 
     /// Runs `call` of `space` again and again until it is done.

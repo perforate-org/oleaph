@@ -37,6 +37,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
+use oleaph_beacon::Draws;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Path as Way, Twig};
 #[cfg(test)]
@@ -98,12 +99,13 @@ pub(crate) type Parts<'kept> = (
     &'kept Terms,
     &'kept Annals,
     &'kept Callers,
+    &'kept Draws,
 );
 
 /// What a replica keeps of its state at a checkpoint, as [`decode`]
 /// reads it back: the shard's state, the receipts of its recent ingress,
-/// its open imports, what it keeps for its apps, its terms and the turns of
-/// its leaders on record.
+/// its open imports, what it keeps for its apps, its terms, the turns of
+/// its leaders on record, its callers' chains and what its committee dealt.
 pub(crate) type Kept = (
     FieldedShard,
     Receipts,
@@ -112,6 +114,7 @@ pub(crate) type Kept = (
     Terms,
     Annals,
     Callers,
+    Draws,
 );
 
 /// The keys of a state at a checkpoint, as they are to be kept.
@@ -261,13 +264,14 @@ impl Stored {
 ///
 /// When a part does not encode.
 pub(crate) fn leading(
-    (receipts, imports, apps, terms, annals, callers): (
+    (receipts, imports, apps, terms, annals, callers, draws): (
         &mut Receipts,
         &Imports,
         &mut Apps,
         &Terms,
         &Annals,
         &Callers,
+        &Draws,
     ),
     start: &[u8],
     before: Before,
@@ -280,6 +284,7 @@ pub(crate) fn leading(
     let apps = apps.cut(&mut own)?;
     let chains = callers.encode(&mut own)?;
     terms.encode(&mut own)?;
+    draws.encode(&mut own)?;
     before.encode(&mut own)?;
     let mut pieces = vec![Piece::fresh(own)];
     pieces.extend(rolls);
@@ -298,9 +303,17 @@ pub(crate) fn leading(
 /// When a part does not encode.
 #[cfg(test)]
 pub(crate) fn encode(parts: Parts<'_>, start: &[u8], before: Before) -> io::Result<Vec<u8>> {
-    let (state, receipts, imports, apps, terms, annals, callers) = parts;
+    let (state, receipts, imports, apps, terms, annals, callers, draws) = parts;
     let (mut receipts, mut apps) = (receipts.clone(), apps.clone());
-    let own = (&mut receipts, imports, &mut apps, terms, annals, callers);
+    let own = (
+        &mut receipts,
+        imports,
+        &mut apps,
+        terms,
+        annals,
+        callers,
+        draws,
+    );
     let mut chunks: Vec<Vec<u8>> = leading(own, start, before)?
         .into_iter()
         .map(|piece| match piece {
@@ -344,6 +357,7 @@ pub(crate) fn decode(
     let apps = Apps::decode(&mut own, &mut chunks)?;
     let callers = Callers::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
+    let draws = Draws::decode(&mut own)?;
     let before = Before::decode(&mut own)?;
     own.finish()?;
     let head = chunks.next().ok_or(DecodeError::Truncated)?;
@@ -352,7 +366,9 @@ pub(crate) fn decode(
     }
     let state = FieldedShard::beside(keys, head, graph)?;
     Ok((
-        (state, receipts, imports, apps, terms, annals, callers),
+        (
+            state, receipts, imports, apps, terms, annals, callers, draws,
+        ),
         before,
     ))
 }
@@ -988,7 +1004,7 @@ impl crate::replica::Haul {
             graph: self
                 .graph(|list| Renewal::new(&Partitions::default(), &Roots::default(), list))
                 .unwrap(),
-            keys: self.all(),
+            keys: self.all().unwrap(),
             cuts: Cuts::default(),
         }
     }
@@ -1251,6 +1267,7 @@ mod tests {
     use crate::order::callers::Callers;
     use crate::replica::terms::Terms;
     use crate::replica::{Annals, Ledger};
+    use oleaph_beacon::Draws;
 
     /// The member goes on with what it has while a thread still writes.
     #[test]
@@ -1278,6 +1295,7 @@ mod tests {
             &terms,
             &Annals::default(),
             &Callers::default(),
+            &Draws::default(),
         );
         let mut pieces = leading(own, &[], Before::NONE).unwrap();
         pieces.push(Piece::fresh(state.head().unwrap()));

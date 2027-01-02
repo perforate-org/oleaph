@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::Order;
-use oleaph_crypto::merkle::{Digest, Plot};
+use oleaph_crypto::merkle::{Batch, Digest, Plot};
 use oleaph_hands::{most, split};
 
 use crate::bounds::Bounds;
@@ -107,6 +107,11 @@ impl Fields {
     #[must_use]
     pub const fn span(&self) -> &Bounds {
         &self.bounds
+    }
+
+    /// Takes out of the tree of `batch` all that it holds within their bounds.
+    pub(crate) fn uproot(&self, batch: &mut Batch<'_>) {
+        batch.clear(self.bounds.start(), self.bounds.end());
     }
 
     /// Those of the keys of all of them from `at` on.
@@ -219,6 +224,32 @@ impl Fields {
         let which = self.held.get(which).filter(|which| !which.is_empty());
         let old = which.map_or_else(|| Arc::clone(&self.held), Arc::from);
         Merging::new(self.nursery.clone(), old, &self.bounds)
+    }
+
+    /// What writes fields of the keys within `bounds`, whatever these hold
+    /// there: for [others](Fields::sown) to take the place of these whole.
+    #[must_use]
+    pub fn sowing(&self, bounds: &Bounds) -> Merging {
+        Merging::new(self.nursery.clone(), Arc::default(), bounds)
+    }
+
+    /// The fields that `sown` wrote side by side, in the order of their keys, as
+    /// those of all the keys these are of, and the plots of all of them.
+    ///
+    /// # Errors
+    ///
+    /// When they are not of every key together.
+    pub fn sown(&self, sown: Vec<Merged>) -> Result<(Self, Vec<Plot>), FieldError> {
+        let bounds = sown.iter().map(|merged| merged.bounds().clone());
+        if !self.bounds.are_all_of(bounds) {
+            return Err(FieldError::Order);
+        }
+        let (held, plots): (Vec<_>, Vec<_>) = sown.into_iter().map(Merged::into_fields).unzip();
+        let fields = Self {
+            held: held.into_iter().flatten().collect(),
+            ..self.clone()
+        };
+        Ok((fields, plots.into_iter().flatten().collect()))
     }
 
     /// Puts what a merge wrote in place of the fields it was of.

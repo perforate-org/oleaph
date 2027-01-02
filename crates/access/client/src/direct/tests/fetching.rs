@@ -7,7 +7,7 @@ use futures_util::FutureExt as _;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Answers, Asking, Call as Called, Command, Deadline, Destinations, Fetched, Interpreted,
+    Answers, Asking, Call as Called, Chance, Command, Deadline, Destinations, Fetched, Interpreted,
     Metered, Method, Outcome, Reads, Request, Response, Stamp, Version, Wanted,
 };
 use parking_lot::Mutex;
@@ -126,6 +126,25 @@ fn a_call_is_made_again_with_the_answers_to_what_it_wants() {
         };
         call.request()
     };
+    let chance = |call: &Call| {
+        let Call::Propose(Command::Call(call)) = call else {
+            panic!("{call:?}");
+        };
+        let Chance::Drawn(value) = call.fresh_chance().unwrap() else {
+            panic!("{call:?}");
+        };
+        value
+    };
+    let drawn = |of: &Scripted| {
+        let mut all: Vec<_> = of.calls.lock().iter().map(chance).collect();
+        all.dedup();
+        all
+    };
+    let others = Scripted::new([replied()]);
+    let _ran = made(&others, &echo).unwrap();
+    let (all, another) = (drawn(&shards), drawn(&others));
+    assert_eq!(all.len(), 1, "it draws the same each time");
+    assert_ne!(all, another, "as no other does");
     let mut numbers: Vec<_> = shards.calls.lock().iter().map(number).collect();
     numbers.dedup();
     assert!(matches!(&numbers[..], [Some(_)]), "one call: {numbers:?}");
@@ -197,7 +216,7 @@ fn a_call_outlives_an_error_once_it_paid_if_it_runs_once() {
     let now = Deadline::from_millis(100);
     let late = now.after(Duration::from_secs(30));
     let outlives = |call, method, (error, at)| {
-        let mut fetching = Fetching::new(&echo, call, now);
+        let mut fetching = Fetching::new(&echo, (call, Chance::Call), now);
         let mut asking = Asking::default();
         let asked = asking.ask(Request::new(method, "http://s/", 1));
         assert!(asked.unwrap().is_none());

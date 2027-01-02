@@ -8,7 +8,7 @@ use leaph_sql::Session;
 use oleaph_gql::{
     Answer, Answered, Carriers, Catalog, Definition, Dependents, Draft, Edit, Finds, IndexChange,
     IndexExtent, Key, Name, Named, Parsed, Path, Phase, Piece, Refused, Rows, TableChange, Text,
-    Timing, Unfit, Whereabouts, Written,
+    Timing, Unfit, Whereabouts, Written, taught, triggered, untaught, untriggered,
 };
 
 use super::defined::{numbered, occasion, since};
@@ -136,6 +136,22 @@ impl Within<'_> {
             }
             TableChange::Unshow(name, ..) => {
                 self.catalog = self.catalog.unshow(&name)?;
+                Ok(())
+            }
+            TableChange::Teach(callee, function, instead) => {
+                self.catalog = taught(&self.catalog, (&callee, &function), instead)?;
+                Ok(())
+            }
+            TableChange::Unteach(callee, ..) => {
+                self.catalog = untaught(&self.catalog, &callee)?;
+                Ok(())
+            }
+            TableChange::Trigger(rows, trigger, instead) => {
+                self.catalog = triggered(&self.catalog, (rows, &trigger), instead)?;
+                Ok(())
+            }
+            TableChange::Untrigger(rows, name, ..) => {
+                self.catalog = untriggered(&self.catalog, rows, &name)?;
                 Ok(())
             }
             TableChange::Enumerate(name, labels) => {

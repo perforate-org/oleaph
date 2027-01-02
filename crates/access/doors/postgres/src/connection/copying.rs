@@ -10,6 +10,7 @@ mod text;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
+use std::time::Duration;
 
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyHeader, CopyLayout, CopyMarks, CopyStatement, CopyWay};
@@ -289,6 +290,8 @@ pub(super) struct Arriving {
     added: Added,
     company: Company,
     then: Then,
+    /// When the client was told to send them.
+    since: Duration,
 }
 
 /// What a connection does once all rows of a client came.
@@ -319,14 +322,14 @@ pub(super) enum Batch {
 
 impl Arriving {
     /// None yet of those that `copying` adds by `insert`, which came in
-    /// `company`. They are counted by `load`.
+    /// `company`, `since` then. They are counted by `load`.
     ///
     /// # Errors
     ///
     /// When it says something of a column that is not one of its.
     pub(super) fn new(
         (copying, insert): (&Copying, &Text),
-        (company, then): (Company, Then),
+        (company, then, since): (Company, Then, Duration),
         load: Load,
     ) -> Result<Self, Refusal> {
         let columns = copying.columns.clone();
@@ -343,7 +346,13 @@ impl Arriving {
             added: Added::No,
             company,
             then,
+            since,
         })
+    }
+
+    /// When the client was told to send them.
+    pub(super) const fn since(&self) -> Duration {
+        self.since
     }
 
     /// Whether other statements may have come in one text with it.

@@ -22,22 +22,25 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use oleaph_beacon::{Dealer, HANDS};
+use oleaph_codec::DecodeError;
 use oleaph_consensus::NodeId;
 use oleaph_feed::Recorder;
 use oleaph_wal::{Error, Options, disk, loss};
 
-use super::apart::{Applier, Nobody};
+use super::apart::{Applier, Nobody, pouring};
 use super::archive::{Archive, Lending};
 use super::consents::{Consents, Posts};
 use super::eras::{Ahead, Eras, Tracks};
 use super::keyring::{Keyring, Voter};
-use super::runner::{Reached, Runner};
+use super::runner::{Due, Reached, Runner};
 use super::{Applying, BLOCKS, CHANGES, ERAS, Holding, Member, STATES, begins};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
 use crate::dag::sync::{Asked, Overdue, Stash, Staying, Transfer};
 use crate::dag::{Applied, Attested, Event, Handover, Reach, Waits};
 use crate::dag::{Config, Journal, Kept, Message};
+use crate::order::Drawing;
 use crate::replica::{Depot, Ledger, is_loss};
 use crate::view::{Epoch, Time};
 
@@ -51,16 +54,19 @@ enum Spoilt {
     Blocks,
     /// The states: the journal goes on from one of them.
     States,
+    /// Its shares of the random values to come.
+    Shares,
 }
 
 impl Spoilt {
-    const ALL: [Self; 2] = [Self::Blocks, Self::States];
+    const ALL: [Self; 3] = [Self::Blocks, Self::States, Self::Shares];
 
     /// The directories that are of no use then.
     const fn dirs(self) -> &'static [&'static str] {
         match self {
             Self::Blocks => &[BLOCKS],
             Self::States => &[BLOCKS, STATES],
+            Self::Shares => &[HANDS],
         }
     }
 }
@@ -94,6 +100,17 @@ impl Failed {
         }
     }
 
+    /// `error`, of reading its shares of the random values to come.
+    fn shares(error: io::Error) -> Self {
+        let inner = error.get_ref().and_then(|inner| inner.downcast_ref());
+        let is_part = inner.is_some_and(|inner: &DecodeError| loss::misread(*inner));
+        if is_part || loss::unread(&error) {
+            Self::Lost(Spoilt::Shares, error.into())
+        } else {
+            Self::Other(error.into())
+        }
+    }
+
     /// Only why.
     fn into_error(self) -> Error {
         match self {
@@ -115,6 +132,8 @@ pub struct Restart {
     founded: Domain,
     keyring: Keyring,
     files: Files,
+    /// Its part in the random values of heights.
+    dealer: Dealer<Due>,
     /// What its disk lost, if it did.
     lost: Option<String>,
 }
@@ -163,8 +182,8 @@ impl Restart {
         // One loss may hide another. What it set aside is not there to be
         // lost once more, so there are no more turns than files to lose.
         for _ in Spoilt::ALL {
-            match Files::read(&dir, options, &mut voter, ledger) {
-                Ok(files) => return Ok(Self::of(dir, voter, files, lost)),
+            match found(&dir, options, &mut voter, ledger) {
+                Ok(found) => return Ok(Self::of(dir, voter, found, lost)),
                 Err(Failed::Lost(spoilt, error)) => {
                     voter.forfeit()?;
                     set_aside(&dir, spoilt)?;
@@ -173,13 +192,14 @@ impl Restart {
                 Err(Failed::Other(error)) => return Err(error),
             }
         }
-        let files = Files::read(&dir, options, &mut voter, ledger).map_err(Failed::into_error)?;
-        Ok(Self::of(dir, voter, files, lost))
+        let found = found(&dir, options, &mut voter, ledger).map_err(Failed::into_error)?;
+        Ok(Self::of(dir, voter, found, lost))
     }
 
-    /// What `voter` starts with, whose files in `dir` hold `files` since they
+    /// What `voter` starts with, whose files in `dir` hold `found` since they
     /// lost what `lost` tells, if something.
-    fn of(dir: PathBuf, voter: Voter, files: Files, lost: Option<String>) -> Self {
+    fn of(dir: PathBuf, voter: Voter, found: Found, lost: Option<String>) -> Self {
+        let (files, dealer) = found;
         if lost.is_none() && files.config.key().is_some() {
             discard(&dir);
         }
@@ -188,6 +208,7 @@ impl Restart {
             founded: voter.domain(),
             keyring: voter.into_keyring(),
             files,
+            dealer,
             lost,
         }
     }
@@ -204,6 +225,7 @@ impl Restart {
             founded,
             keyring,
             files,
+            dealer,
             lost,
         } = self;
         let Files {
@@ -259,6 +281,8 @@ impl Restart {
             lending,
             trust,
             applier,
+            dealer,
+            drawing: Drawing::default(),
             holding,
             vouchers,
             reach,
@@ -271,7 +295,7 @@ impl Restart {
             asked: Asked::default(),
             overdue: Overdue::default(),
             due: due.into_iter().collect(),
-            transfer: Transfer::new(dir.join(STATES)),
+            transfer: Transfer::new(&dir.join(STATES)),
             now: Time::ZERO,
             retired,
             handover,
@@ -297,6 +321,23 @@ impl Restart {
         }
         Ok(member)
     }
+}
+
+/// What a member's files hold, and its part in the random values of the heights
+/// after them.
+type Found = (Files, Dealer<Due>);
+
+/// What the files of `voter` in `dir` hold, or else `ledger`, the state before
+/// the first height.
+fn found(
+    dir: &Path,
+    options: &Options,
+    voter: &mut Voter,
+    ledger: &Ledger,
+) -> Result<Found, Failed> {
+    let files = Files::read(dir, options, voter, ledger)?;
+    let dealer = pouring::dealer(dir, &files.config, &files.ledger).map_err(Failed::shares)?;
+    Ok((files, dealer))
 }
 
 impl Files {

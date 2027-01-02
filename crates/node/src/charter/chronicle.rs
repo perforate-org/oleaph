@@ -740,7 +740,8 @@ mod tests {
             for number in [height, height, 0] {
                 bytes.extend_from_slice(&number.to_le_bytes());
             }
-            bytes.push(0);
+            // Neither a kept state nor a random value.
+            bytes.extend_from_slice(&[0, 0]);
             bytes.extend_from_slice(&0_u32.to_le_bytes());
             Passed::decode(&mut Reader::new(&bytes)).unwrap()
         });

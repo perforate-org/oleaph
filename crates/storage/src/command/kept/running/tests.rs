@@ -118,6 +118,22 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
     true
 }
 
+/// Whether `line` of `body` says what fuel to burn, or has what its random
+/// values are made of written at a key, as `session` then does.
+fn spent(body: &Body<'_>, session: &mut Calling<'_, '_>, line: &[u8]) -> bool {
+    if let Some(fuel) = line.strip_prefix(b"burn ") {
+        let fuel = String::from_utf8_lossy(fuel);
+        session.ran(fuel.parse().unwrap_or(0), oleaph_logs::Lines::NONE);
+        return true;
+    }
+    let Some(key) = line.strip_prefix(b"chance ") else {
+        return false;
+    };
+    let chance = format!("{:?}", body.chance());
+    session.write(WriteBatch::new().put(key, chance));
+    true
+}
+
 /// The body of what the server at `url` answered `call`, or why it
 /// fails without.
 fn paid(call: &Call, session: &mut Calling<'_, '_>, url: &[u8]) -> Interpreted {
@@ -228,9 +244,7 @@ impl Interpret for Lines {
                 reply.extend(everything(call, session));
                 continue;
             }
-            if let Some(fuel) = line.strip_prefix(b"burn ") {
-                let fuel = String::from_utf8_lossy(fuel);
-                session.ran(fuel.parse().unwrap_or(0), oleaph_logs::Lines::NONE);
+            if spent(&body, session, line) {
                 continue;
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();

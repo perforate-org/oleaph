@@ -118,8 +118,9 @@ impl Appointment {
     }
 
     /// Has `ledger` fire the next timer of the space, if it is due at `now` and
-    /// the space may call an app: it is gone then, whatever its call comes to.
-    /// Else the shard looks again later.
+    /// the space may call an app: it is gone then, whatever its call comes to,
+    /// unless that is to be made again, at the next height. Else the shard
+    /// looks again later.
     fn keep(self, ledger: &mut impl Fires, now: Deadline) -> Result<(), Fault> {
         let tenant = self.tenant;
         let mut timers = ledger.held().timers(&tenant.prefix(), 2)?.into_iter();
@@ -129,32 +130,56 @@ impl Appointment {
             None => (due, None),
             Some(timer) => {
                 let (fired, length) = (timer.gone(), timer.length());
+                let held = ledger.held().get(timer.key())?;
+                let held = held.map(|held| (timer.key().to_vec(), held.to_vec()));
                 let task = timer.into_command(now);
                 let admitted = match &task {
                     Some((call, _letter)) => ledger.admit(call, length)?,
                     None => Ok(()),
                 };
                 match admitted {
-                    Ok(()) => (then, Some((fired, task))),
+                    Ok(()) => (then, Some((fired, held, task))),
                     Err(again) => (again, None),
                 }
             }
         };
-        let (batch, task) = match gone {
-            Some((fired, task)) => (fired, task),
-            None => (WriteBatch::new(), None),
+        let (batch, held, task) = match gone {
+            Some((fired, held, task)) => (fired, held, task),
+            None => (WriteBatch::new(), None, None),
         };
         let batch = meet(ledger.held(), (tenant, at), batch)?;
         ledger.write_down(batch)?;
         let Some((call, letter)) = task else {
             return Ok(());
         };
-        let reply = ledger.call(tenant, call)?;
-        if let Some(letter) = letter {
-            let _told = ledger.call(tenant, letter.answered(reply))?;
+        let Some(reply) = ledger.call(tenant, call)? else {
+            let again = held.map(|(key, value)| WriteBatch::new().put(key, value));
+            return put_off(ledger, (tenant, now.next()), again);
+        };
+        let Some(letter) = letter else {
+            return Ok(());
+        };
+        let later = letter.clone().told_later(reply.clone(), now);
+        if ledger.call(tenant, letter.answered(reply))?.is_some() {
+            return Ok(());
         }
-        Ok(())
+        // One too long to write down is dropped.
+        put_off(ledger, (tenant, now.next()), later.ok())
     }
+}
+
+/// Has `ledger` hold the timer of `again`, which was gone, and look at those of
+/// the space once more at `at`, or before if it was to.
+fn put_off(
+    ledger: &mut impl Fires,
+    (tenant, at): (Tenant, Deadline),
+    again: Option<WriteBatch>,
+) -> Result<(), Fault> {
+    let Some(again) = again else {
+        return Ok(());
+    };
+    let again = meet(ledger.held(), (tenant, Some(at)), again)?;
+    ledger.write_down(again)
 }
 
 /// The moment that `bytes` say.
@@ -191,12 +216,13 @@ pub(crate) trait Fires {
     fn write_down(&mut self, batch: WriteBatch) -> Result<(), Fault>;
 
     /// Makes `call`, of an app of `tenant`, counts what it burned, and returns
-    /// what to tell whoever sent it as a message.
+    /// what to tell whoever sent it as a message: `None` when it is to be made
+    /// again.
     ///
     /// # Errors
     ///
     /// When this member failed.
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Replied, Fault>;
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Option<Replied>, Fault>;
 }
 
 /// Has `ledger` fire the timers that are due at `now`, the first first, as many

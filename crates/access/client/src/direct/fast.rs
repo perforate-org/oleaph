@@ -18,8 +18,9 @@ use futures_util::future::Either;
 use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{GivenUp, NodeId, Wait, Witnessed};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Command, Outcome, WriteBatch};
+use oleaph_storage::{Abort, Command, Outcome, WriteBatch};
 
+use crate::across::resolve::clear;
 use crate::remote::{Call, Reply, Request};
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -286,6 +287,25 @@ pub(super) async fn proposed(
         // elsewhere, as may one that never answered.
         Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
         Some(reply) => Ok(reply),
+    }
+}
+
+/// As [`Direct::refused`](super::Direct::refused).
+pub(super) async fn refused(
+    shards: &impl Shards,
+    shard: ShardId,
+    abort: Abort,
+) -> Result<Error, Error> {
+    match abort {
+        Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
+        Abort::Crowded | Abort::Starting | Abort::Undrawn => Ok(Error::Refused(abort)),
+        Abort::Locked { .. } | Abort::Held { .. } => {
+            clear(shards, shard, &abort).await;
+            Ok(Error::Refused(abort))
+        }
+        Abort::RolledBack(_) | Abort::Fenced(_) | Abort::Unlisted(_) | _ => {
+            Err(Error::Refused(abort))
+        }
     }
 }
 

@@ -124,6 +124,15 @@ async fn of_two_that_want_seats_on_two_shards_one_pays() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_runs_again_across_shards_draws_the_same_and_pays_once() {
+    let (pair, bank) = (pair(), Bank::taking(TAKES));
+    let steps = ["write b1", "write z1", "bet", "tip"];
+    let (said, at) = ran(&pair, &bank, 1, &steps).await;
+    assert_eq!((said.as_str(), at), ("done", TAKES * 2));
+    assert_eq!(bank.paid(), 2, "the bet and the tip");
+}
+
+#[tokio::test(start_paused = true)]
 async fn those_that_share_only_what_they_read_do_not_wait() {
     let (pair, bank) = (pair(), Bank::taking(TAKES));
     let (ann, bob) = join(

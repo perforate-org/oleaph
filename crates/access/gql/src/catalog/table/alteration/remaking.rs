@@ -95,7 +95,8 @@ impl Anew {
             | Subject::Sequence(_)
             | Subject::View(_)
             | Subject::Type(_)
-            | Subject::Schema(_) => None,
+            | Subject::Schema(_)
+            | Subject::Function(_) => None,
         }
     }
 }

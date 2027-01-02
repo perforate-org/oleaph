@@ -61,6 +61,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
+use oleaph_beacon::Talk;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::{Digest, Path};
@@ -99,6 +100,7 @@ const LEAN_TAG: u8 = 17;
 const ASKS_TAG: u8 = 18;
 const STAYS_TAG: u8 = 19;
 const POST_TAG: u8 = 20;
+const TALK_TAG: u8 = 21;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -164,6 +166,9 @@ pub enum Message {
     /// encodes, that the sender signed and that no height it applied holds
     /// yet: the receiver offers it in its own blocks as well.
     Post(Vec<u8>),
+    /// What the sender has to say of the secrets that random values of heights
+    /// are made of.
+    Talk(Talk),
     /// How an epoch ended, on the word of the members of its committee
     /// that the sender knows closed it. Those that closed it bring each
     /// other's together with it; with a quorum's it shows a member that
@@ -218,6 +223,7 @@ impl Message {
             | Self::Asks(..)
             | Self::Stays(_)
             | Self::Post(_)
+            | Self::Talk(_)
             | Self::Succeeded(_)
             | Self::Awaits) => Err(other),
         }
@@ -249,7 +255,8 @@ impl Message {
     /// kept, then the count of authors and each with its round, for a
     /// section the count of its bytes and the bytes, for a block without its
     /// commands the block ([`Lean::encode`]), for a
-    /// parcel or an order the count of its bytes and the bytes, and for a parcel's name
+    /// parcel or an order the count of its bytes and the bytes, for a talk what
+    /// [`Talk::encode`] writes, and for a parcel's name
     /// its length, `u32`, and its hash; for a state the certificate and the outline, for a
     /// part of one its height and whether the manifest, which chunk or
     /// the way to which subtree, and for a manifest or a chunk the height,
@@ -325,6 +332,7 @@ impl Message {
             }
             Self::Stays(stay) => stay.encode(out),
             Self::Post(order) => put_bytes(out, order),
+            Self::Talk(talk) => talk.encode(out),
             Self::Succeeded(succession) => succession.encode(out),
             Self::Awaits => Ok(()),
         }
@@ -348,6 +356,7 @@ impl Message {
             Self::Asks(..) => ASKS_TAG,
             Self::Stays(_) => STAYS_TAG,
             Self::Post(_) => POST_TAG,
+            Self::Talk(_) => TALK_TAG,
             Self::Succeeded(_) => SUCCEEDED_TAG,
             Self::Awaits => AWAITS_TAG,
             Self::Portions(..) => PORTIONS_TAG,
@@ -432,6 +441,7 @@ impl Message {
                 }
                 Self::Post(order.to_vec())
             }
+            TALK_TAG => Self::Talk(Talk::decode(&mut reader)?),
             SUCCEEDED_TAG => Self::Succeeded(Box::new(Succession::decode(&mut reader)?)),
             AWAITS_TAG => Self::Awaits,
             _ => return Err(DecodeError::Invalid),
@@ -602,6 +612,7 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         | Message::Asks(..)
         | Message::Stays(_)
         | Message::Post(_)
+        | Message::Talk(_)
         | Message::Succeeded(_)
         | Message::Awaits => None,
         Message::Want(names) => {
@@ -705,7 +716,9 @@ pub struct Waits {
     /// The same, at the last beat.
     stands: Option<Round>,
     /// How many beats it was far behind while its DAG took more in.
-    climbs: u8,
+    climbs: u32,
+    /// How many beats it took the state that it starts again at for.
+    took: u32,
 }
 
 /// How many beats on end a member that catches up lets others send what is
@@ -716,17 +729,22 @@ const PATIENCE: u8 = 10;
 /// How many beats a member far behind goes by the blocks it is sent alone, as
 /// long as they bring it on: faulty members may send it those that the others
 /// let go, a few at a time, and it would never be abreast.
-const CLIMB: u8 = 60;
+///
+/// One that took a state goes by them for as long as that took it, if that is
+/// more. They are what the shard did meanwhile, and the larger the state, the
+/// more there are; the next state would take it as long to look through.
+const CLIMB: u32 = 60;
 
 /// How many rounds on from those its DAG takes in a member far behind asks
 /// for blocks by name: as many as a burst of one author's may bring.
 const NEXT: u64 = 64;
 
 impl Waits {
-    /// Those of a member that starts again at a state it took: the blocks
-    /// after it are to come.
-    pub(super) fn leapt() -> Self {
+    /// Those of a member that starts again at a state it took for `took`
+    /// beats: the blocks after it are to come.
+    pub(super) fn leapt(took: u32) -> Self {
         Self {
+            took,
             stood: Some(Round::FIRST),
             stands: Some(Round::FIRST),
             ..Self::default()
@@ -831,7 +849,7 @@ impl Waits {
     /// Whether the blocks that `core`'s member is sent bring it on, so that
     /// it needs no state of the others.
     pub(super) fn is_brought_on(&self, core: &Core) -> bool {
-        self.climbs.lt(&CLIMB) && self.goes_on(core)
+        self.climbs.lt(&CLIMB.max(self.took)) && self.goes_on(core)
     }
 
     /// Whether the block `to`, which `core`'s member lacks, comes with the

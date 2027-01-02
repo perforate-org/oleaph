@@ -239,6 +239,9 @@ mod tests {
             (Missed::Type, "type \"x\" does not exist"),
             (Missed::Schema, "schema \"x\" does not exist"),
             (Missed::Function, "function \"x\" does not exist"),
+            (Missed::Among, "more than one function named \"x\""),
+            (Missed::Opening, "expected a left parenthesis"),
+            (Missed::Closing, "expected a right parenthesis"),
             (
                 Missed::Setting,
                 "unrecognized configuration parameter \"x\"",

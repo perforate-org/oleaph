@@ -1,16 +1,19 @@
 //! Calls that stop for the answers to requests they send.
 
+use oleaph_codec::Reader;
 use oleaph_levels::Level;
 use proptest::prelude::*;
 
 use super::interpreting;
 use crate::across::Deadline;
 use crate::command::Command;
+use crate::command::body::Chance;
 use crate::command::call::Call;
 use crate::command::install::Install;
 use crate::command::kept::running::touches::Touches;
 use crate::command::outcall::awaited::{Answers, Want, Wanted};
 use crate::command::outcall::{Method, Request, Response, Unanswered};
+use crate::command::script::graphing::Graphless;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::state::KvState;
 use crate::version::Version;
@@ -128,6 +131,31 @@ fn a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it() {
     );
 }
 
+/// Its first run drew what whoever sends its requests chose, and sent some of
+/// that: the last is to draw the same, whatever its shard has for others.
+#[test]
+fn all_runs_of_a_call_draw_of_what_was_chosen_for_it() {
+    let shard = |state: &mut KvState, call| {
+        let at = (Version::new(2), NOW);
+        let asked = (Command::Call(call), None, Chance::Missing);
+        let applied = state.apply_tried(at, asked, &mut Graphless, |_| {});
+        applied.unwrap_or_else(|never| match never {})
+    };
+    let drawn = |answers: Answers| {
+        let mut state = having("chance app/shop/a");
+        let mut bytes = Vec::new();
+        call().hearing(answers).encode(&mut bytes).unwrap();
+        let read = Call::decode(&mut Reader::new(&bytes)).unwrap();
+        let outcome = shard(&mut state, read);
+        assert!(matches!(outcome, Outcome::Called { .. }), "{outcome:?}");
+        let held = state.latest().get(b"app/shop/a").unwrap();
+        held.map(std::borrow::Cow::into_owned)
+    };
+    let chosen = Answers::from(Chance::Drawn([3; 32]));
+    assert_eq!(drawn(chosen), Some(b"Drawn".to_vec()));
+    assert_eq!(drawn(Answers::default()), Some(b"Missing".to_vec()));
+}
+
 #[test]
 fn a_call_whose_requests_nobody_sends_fails_at_them() {
     let mut state = having(BUYS);
@@ -223,7 +251,7 @@ proptest! {
         let wanted = Wanted::new(requests).of((draws, at), burned);
         let mut bytes = Vec::new();
         wanted.encode(&mut bytes).unwrap();
-        let mut reader = oleaph_codec::Reader::new(&bytes);
+        let mut reader = Reader::new(&bytes);
         prop_assert_eq!(Wanted::decode(&mut reader).unwrap(), wanted);
         prop_assert!(reader.finish().is_ok());
     }

@@ -250,6 +250,11 @@ fn a_handler_no_member_could_run_for_an_hour_is_dropped() {
     assert_eq!(here.errand(&committee()), Some(given_up.next()));
     empty(&mut here, given_up);
     assert_eq!(handlers(&here).len(), 1, "until just then");
+    let tried = seated(1, |sitting| {
+        let late = (here.kv(), given_up.next());
+        here.apps().handlers(late, sitting)
+    });
+    assert_eq!(tried, [], "though a height has yet to drop it");
     empty(&mut here, given_up.next());
     assert_eq!(handlers(&here), []);
     assert_eq!(here.kv().outbox().count(), 0);
@@ -506,10 +511,10 @@ fn a_ledger_resumes_and_splits_with_the_messages_it_was_brought() {
     assert_eq!(handlers(&resumed), handlers(&here));
     assert_eq!(handlers(&resumed).len(), 2);
     let mut kept = here.apps().split_off().handlers;
-    kept.clear_but((here.shard(), here.kv()));
+    kept.clear_but((here.shard(), here.kv()), Deadline::ZERO);
     assert!(kept.until(Due::Message(id)).is_some());
     // The other half takes only those whose first key it holds.
-    kept.clear_but((&side(HALF, 2), here.kv()));
+    kept.clear_but((&side(HALF, 2), here.kv()), Deadline::ZERO);
     assert!(kept.until(Due::Message(id)).is_none());
 }
 
@@ -532,9 +537,9 @@ fn a_handler_whose_answer_no_app_awaits_is_owed_nothing() {
     let mut owed = Handlers::new();
     owed.owe(Outcalled::fired(id), Deadline::ZERO);
     let kept = owed.clone();
-    owed.clear_but((here.shard(), here.kv()));
+    owed.clear_but((here.shard(), here.kv()), Deadline::ZERO);
     assert_eq!(owed, kept);
-    owed.clear_but((here.shard(), there.kv()));
+    owed.clear_but((here.shard(), there.kv()), Deadline::ZERO);
     assert_eq!(owed, Handlers::new());
 }
 
@@ -550,3 +555,5 @@ fn a_handlers_part_tells_whether_another_shard_decides_it() {
         assert_eq!(part.decided_elsewhere(theirs, &held), None, "here");
     }
 }
+
+mod pledges;

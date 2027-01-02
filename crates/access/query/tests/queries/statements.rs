@@ -633,8 +633,8 @@ fn a_short_text_is_no_long_work() {
             (format!("SELECT {}", nested(twice, 14)), "54001"),
         ] {
             let answer = queries.explain(HERE, &Text::sql(text), &none).await;
-            let refused = answer.map(drop).map_err(|why| State::from(&why).code());
-            assert_eq!(refused, Err(state));
+            let refused = answer.map(drop).map_err(|why| State::from(&why));
+            assert_eq!(refused.as_ref().map_err(State::code), Err(state));
         }
     });
 }

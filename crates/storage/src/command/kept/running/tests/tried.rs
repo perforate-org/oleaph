@@ -6,6 +6,7 @@ use super::interpreting;
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::app::AppName;
+use crate::command::body::Chance;
 use crate::command::body::Digest;
 use crate::command::call::Call;
 use crate::command::install::{Fuel, Install};
@@ -42,7 +43,8 @@ fn keeping(bodies: &[&str]) -> KvState {
 /// Applies `command` in its turn.
 fn turn(state: &mut KvState, command: Command, tried: Option<Tried>) -> Outcome {
     let next = Version::new(state.version().get().checked_add(1).unwrap());
-    let outcome = state.apply_tried((next, NOW), (command, tried), &mut Graphless, |_| {});
+    let command = (command, tried, Chance::Call);
+    let outcome = state.apply_tried((next, NOW), command, &mut Graphless, |_| {});
     outcome.unwrap_or_else(|never| match never {})
 }
 
@@ -52,7 +54,7 @@ fn put(state: &mut KvState, key: &str) -> Outcome {
 
 /// What each of `calls` came to, run before their turn one after another.
 fn trying(state: &KvState, calls: &[Call]) -> Vec<Option<Tried>> {
-    let trials = state.trials(NOW);
+    let trials = state.trials((NOW, Chance::Call));
     let held = Spans::from(Span::FULL);
     let each = calls.iter().map(|call| trials.try_call(call, &held));
     each.collect()
@@ -148,7 +150,7 @@ fn a_call_finds_what_those_of_the_block_before_left() {
     let held = Spans::from(Span::FULL);
     // What is left once `calls` ran after `before`.
     let left = |before: Left, calls: &[&Call]| {
-        let trials = state.trials_after(NOW, before.clone());
+        let trials = state.trials_after((NOW, Chance::Call), before.clone());
         for call in calls {
             assert!(trials.try_call(call, &held).is_some());
         }
@@ -156,7 +158,7 @@ fn a_call_finds_what_those_of_the_block_before_left() {
     };
     // Whether `b` is found to hold `value` after `before`.
     let finds = |before: &Left, value: &str| {
-        let trials = state.trials_after(NOW, before.clone());
+        let trials = state.trials_after((NOW, Chance::Call), before.clone());
         let tried = trials.try_call(&reads, &held).unwrap();
         let mut state = state.clone();
         let put = Command::Kv(WriteBatch::new().put("b", value));
@@ -210,7 +212,12 @@ fn a_call_that_may_reach_for_the_graph_stands_where_its_shard_holds_the_same() {
         ran.unwrap_or_else(|never| match never {})
             .map(|ran| ran.into_parts().3)
     };
-    let on = |shard: &KvState, held: &Spans| shard.trials(NOW).try_call(&call, held).unwrap();
+    let on = |shard: &KvState, held: &Spans| {
+        shard
+            .trials((NOW, Chance::Call))
+            .try_call(&call, held)
+            .unwrap()
+    };
 
     let ungranted = on(&state, &before_m);
     let refused = Some(Some(Abort::Ungranted));

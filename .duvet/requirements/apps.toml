@@ -350,6 +350,26 @@ target = "docs/apps.md#let-one-node-answer-reads"
 quote = "A `cft` space has no such choice: the leader of a shard answers its reads alone."
 
 [[spec]]
+target = "docs/apps.md#draw-random-values"
+quote = "Every replica draws the same, no two calls do, and nobody knows a value ahead"
+
+[[spec]]
+target = "docs/apps.md#draw-random-values"
+quote = "the leader takes 32 bytes from its operating system for each call, and the log hands them to the other replicas."
+
+[[spec]]
+target = "docs/apps.md#draw-random-values"
+quote = "No `f` members can know it earlier, or choose it."
+
+[[spec]]
+target = "docs/apps.md#draw-random-values"
+quote = "the node that asks for it draws the value, and tells the members with the call"
+
+[[spec]]
+target = "docs/apps.md#draw-random-values"
+quote = "Whoever asked sees the value then, but cannot get another for the call, or stop it: if they do not go on, the members of that shard run it."
+
+[[spec]]
 target = "docs/apps.md#call-out-over-http"
 quote = "A name that resolves to a private address is refused; to call one, list the address itself."
 

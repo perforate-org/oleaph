@@ -33,7 +33,7 @@ use oleaph_storage::{
 
 use self::across::Spread;
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::{Finishing, Sent, Settled, proposed};
+use self::fast::{Finishing, Sent, Settled, proposed, refused};
 pub use self::held::{Audited, Seats, Stake};
 pub use self::newest::Page;
 use self::newest::{Lasting, Newest, fitting, unfit, whole};
@@ -44,9 +44,8 @@ use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot, Watched};
 use crate::across::ahead::{self, Came};
 use crate::across::glance::glance;
-use crate::across::resolve::clear;
 use crate::across::telling::caught_up_on;
-use crate::across::{Across, Coordinator, Ending, Transacted, partition_start};
+use crate::across::{Coordinator, Ending, Transacted, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, Procedure,
     Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
@@ -1284,7 +1283,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Byzantine fault tolerant space, whose shards run only the apps
     /// they installed, or when the keys a call by digest may touch lie on
     /// more than one shard. A call of an app whose keys do runs ahead in a
-    /// transaction across them: here ([`Across::run_in`]), or, on a
+    /// transaction across them: here ([`Across::run_in`](crate::across::Across::run_in)), or, on a
     /// Byzantine fault tolerant space, at the members of one of them,
     /// each shard then running it again itself; as many times as writes to
     /// what it read come first: [`Error::Contended`] when they always do;
@@ -1361,12 +1360,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let fetches = self.fetches.filter(|_| {
             call.app_name().is_some() && self.shards.assurance(space) == Some(Assurance::Cft)
         });
-        let mut fetching = fetches.map(|fetches| {
+        let fetching = fetches.map(|fetches| {
             // It has to draw the same each time it is made.
             let hash = self.shards.next_txn().get().to_le_bytes();
             let call = call.clone().told_apart(hash);
-            Fetching::new(fetches, call, self.shards.now())
+            let chance = ahead::chance_for(&call)?;
+            Ok(Fetching::new(fetches, (call, chance), self.shards.now()))
         });
+        let mut fetching = fetching.transpose()?;
         if call.app_name().is_some() && held.is_some_and(|held| overlaps(call, &key, &held)) {
             return Ok((self.spread().run(space, call, fetching).await?, None));
         }
@@ -1485,7 +1486,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         reads: Reads,
     ) -> Result<Reply, Error> {
         let query = Query::new(*at, self.shards.now(), call.clone())
-            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?
+            .drawing_from(ahead::chance_for(call)?);
         let query = Call::Query(Box::new(query));
         if reads == Reads::OneNode
             && let Some(reply) = self.shards.alone(held.id(), &query).await
@@ -1633,17 +1635,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// first, or a lock is in the way, which is cleared if it can be. The
     /// error to give back if no try is left, or now if none could pass.
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
-        match abort {
-            Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
-            Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
-            Abort::Locked { .. } | Abort::Held { .. } => {
-                clear(self.shards, shard, &abort).await;
-                Ok(Error::Refused(abort))
-            }
-            Abort::RolledBack(_) | Abort::Fenced(_) | Abort::Unlisted(_) | _ => {
-                Err(Error::Refused(abort))
-            }
-        }
+        refused(self.shards, shard, abort).await
     }
 
     /// The shard as its leader holds it, and the newest version it
@@ -1773,7 +1765,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let mut txn = Coordinator::new(self.shards).begin(space);
-            stage(&mut txn, space, batch).await?;
+            txn.write_in(space, batch).await?;
             match txn.try_commit().await? {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::TooLarge),
@@ -1787,23 +1779,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             self.shards.pause(pause).await;
         }
     }
-}
-
-/// Writes the operations of `batch` in `txn`.
-async fn stage<S: Shards>(
-    txn: &mut Across<'_, S>,
-    space: SpaceId,
-    batch: &WriteBatch,
-) -> Result<(), Error> {
-    for op in batch.ops() {
-        match op {
-            KvOp::Put { key, value, ends } => {
-                txn.put_in_for(space, key, value.clone(), *ends).await?;
-            }
-            KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
-        }
-    }
-    Ok(())
 }
 
 /// Where a key was read, at which version, and the value it held.

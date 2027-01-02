@@ -20,9 +20,9 @@ use oleaph_shard::Shard;
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Lane, Member, Message};
 use crate::order::callers::Callers;
-use crate::order::{Addressee, Asked, Docket, Gist, Ingress, Order};
+use crate::order::{Addressee, Asked, Docket, Drawing, Gist, Ingress, Order};
 use crate::replica::moment;
-use crate::vertex::{Block, Lean};
+use crate::vertex::{Block, Lean, Parcel};
 use crate::view::Time;
 
 /// What a replica checks signatures with: who signs its epoch's blocks,
@@ -35,6 +35,8 @@ pub(super) struct Foresight {
     callers: Callers,
     /// The name of the shard's space, if it has one.
     name: Option<Arc<str>>,
+    /// The apps that lately drew random values.
+    drawing: Drawing,
 }
 
 impl Foresight {
@@ -51,6 +53,7 @@ impl Foresight {
             trust: member.trust().clone(),
             callers,
             name: member.name().cloned(),
+            drawing: member.drawing.clone(),
         }
     }
 
@@ -160,8 +163,18 @@ impl Foresight {
     /// The order of `gist`, of the bytes `bytes`, as a block is to carry it:
     /// with a number in place of its caller's chain of keys, if every
     /// member will know it by that.
-    pub(super) fn abridge(&self, gist: Gist, bytes: Vec<u8>) -> Docket {
-        Docket::abridged(gist, bytes, &self.callers)
+    ///
+    /// The height that runs it at about `now` is to have a random value, if one
+    /// of the apps it calls lately drew any.
+    pub(super) fn abridge(&self, gist: Gist, bytes: Vec<u8>, now: Time) -> Docket {
+        let docket = Docket::abridged(gist, bytes, &self.callers);
+        match docket.read(&self.callers) {
+            // One that fills a parcel cannot carry more.
+            Ok(read) if docket.as_bytes().len() < Parcel::LIMIT => {
+                self.drawing.asking(docket, &read, now)
+            }
+            Ok(_) | Err(_) => docket,
+        }
     }
 
     /// How many bytes `ingress`, which asks `asked`, takes in a block.
@@ -183,7 +196,7 @@ impl Foresight {
             return (Docket::new(bytes), Lane::Strangers, None);
         };
         let until = order.expiry();
-        let docket = self.abridge(Gist::of(order), bytes);
+        let docket = self.abridge(Gist::of(order), bytes, time);
         let gist = docket.read(&self.callers);
         let lane = gist.map_or(Lane::Strangers, |gist| lane(&gist));
         let _good = self.check(self.carried(&docket, time));
@@ -232,6 +245,7 @@ const SHARE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     use futures_channel::oneshot;
@@ -250,8 +264,11 @@ mod tests {
     use crate::dag::{Config, Restart, Voter};
     use crate::fixture::{caller, ingress, key, keyring, shard, vouchers, whom};
     use crate::order::callers::Callers;
-    use crate::order::{Asked, Docket, Ingress, Order, SignedBatch, SignedIngress};
+    use crate::order::{
+        Asked, Docket, Drawing, Drew, Gist, Ingress, Order, SignedBatch, SignedIngress, chances,
+    };
     use crate::replica::Ledger;
+    use crate::vertex::Parcel;
     use crate::view::Time;
 
     /// The time of a clock that starts with the shard.
@@ -266,6 +283,7 @@ mod tests {
             trust: Trust::keys_only(),
             callers,
             name: Some("games".into()),
+            drawing: Drawing::default(),
         }
     }
 
@@ -344,6 +362,35 @@ mod tests {
     }
 
     #[test]
+    fn an_order_that_fills_a_parcel_asks_for_no_random_value() {
+        let foresight = foresight();
+        let call = |size| {
+            let (app, args) = ("shop".parse().unwrap(), vec![vec![1; size]]);
+            Command::Call(Call::app(app, "p".into(), Vec::new(), args))
+        };
+        let drew = Drew::of(&call(0)).unwrap();
+        foresight.drawing.learn(BTreeSet::from([drew]), START);
+        let filled = |size| {
+            let command = call(size).encode().unwrap().payload().to_vec();
+            let order = SignedIngress::sign(&caller(), &whom(), ingress(1, 1, command));
+            let order = Order::Command(order);
+            let bytes = order.encode();
+            foresight.abridge(Gist::of(order), bytes, START)
+        };
+        let asks = |size| chances::asks([&filled(size)]);
+        assert!(asks(1));
+        assert!(!asks(Parcel::LIMIT));
+        // The largest that asks fills the parcel, and one byte more does not.
+        let around = filled(Parcel::LIMIT).as_bytes().len();
+        let around = around.checked_sub(Parcel::LIMIT).unwrap();
+        let mut largest = Parcel::LIMIT.checked_sub(around).unwrap();
+        while !asks(largest) {
+            largest = largest.checked_sub(1).unwrap();
+        }
+        assert_eq!(filled(largest).as_bytes().len(), Parcel::LIMIT);
+    }
+
+    #[test]
     fn as_many_are_signed_together_as_travel_together() {
         let mut foresight = foresight();
         let asked = |seen: &Foresight| {
@@ -362,7 +409,7 @@ mod tests {
                 let wants = Asked::of(&ingress);
                 let _charge = desk.put((ingress, wants), Listener::alone(oneshot::channel().0));
             }
-            desk.sign(&caller(), seen).len()
+            desk.sign((&caller(), START), seen).len()
         };
         assert_eq!(batches(&foresight), 2, "one does not fit");
         let mut chain = Vec::new();

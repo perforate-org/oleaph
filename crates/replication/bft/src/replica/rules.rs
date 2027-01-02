@@ -9,19 +9,21 @@
 //! stands, into the key-value changes it makes, or refuses it.
 
 use crate::rejection::{Fault, Undone};
+use crate::view::Time;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_storage::{
-    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Part, Span,
+    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Part, Prefix,
+    Span,
 };
 
 pub(crate) use self::credence::Credence;
 pub use self::proofs::Proofs;
 pub use self::reaps::Reaps;
-use self::shared::Quota;
+use self::shared::{Quota, Tenant};
 use super::terms::Terms;
 use crate::order::Passing;
 use crate::order::{Asked, Ingress};
@@ -282,14 +284,37 @@ impl Commands {
         }
     }
 
-    /// Whether a guest that speaks for `guest`, if it showed whom, may read
-    /// `spans` of `kv`, as [`Rules::shows`] tells.
+    /// The part of the shard that what `command` has said is of, if the
+    /// shard's spaces share it: that whose apps it calls or changes, or where
+    /// it tells something.
+    pub(crate) fn area(&self, command: &Command) -> Option<Prefix> {
+        let told = || {
+            let telling = self.quota().and_then(|_| command.tells())?;
+            let (tenant, _own) = Tenant::split(telling.home())?;
+            Some(tenant.prefix())
+        };
+        command.place().cloned().or_else(told)
+    }
+
+    /// Whether `asked` only removes values that expired.
+    pub(crate) fn reaps(&self, asked: &Asked) -> bool {
+        *self == Self::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
+    }
+
+    /// Whether a guest may read `spans` of `kv` at `now`, as [`Rules::shows`]
+    /// tells: one who holds the last key of this chain, if it showed whom it
+    /// speaks for, where the shard trusts these signers.
     pub(crate) fn shows(
         &self,
-        kv: &FieldedState,
-        guest: Option<Principal>,
+        (kv, now): (&FieldedState, Time),
+        guest: Option<(&Chain, &Trust)>,
         spans: &[Span],
     ) -> Result<(), Undone<Disallowed>> {
+        let speaking = |(chain, trust): (&Chain, &Trust)| {
+            let session = chain.session(now.get(), trust);
+            session.map(|_key| chain.sender())
+        };
+        let guest = guest.map(speaking).transpose().map_err(Disallowed::new)?;
         match self {
             Self::KeyValue => Err(guestless().into()),
             Self::Ruled(rules) => rules.shows(kv, guest, spans),
@@ -457,7 +482,7 @@ impl Eq for Commands {}
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::{Principal, Trust};
+    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
     use oleaph_storage::{
         Collect, Command, Contents, Deadline, Digest, Draft, End, FieldedState, Hand, Handing,
         Install, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, SpaceId, Span,
@@ -468,7 +493,8 @@ mod tests {
 
     use super::grounds::Grounds;
     use super::{
-        Arc, Asker, Commands, Credence, DECISIONS_KEPT, Disallowed, Proofs, Rules, Undone, Unread,
+        Arc, Asker, Commands, Credence, DECISIONS_KEPT, Disallowed, Proofs, Rules, Time, Undone,
+        Unread,
     };
     use crate::fixture::ingress;
     use crate::order::Asked;
@@ -495,9 +521,13 @@ mod tests {
 
     #[test]
     fn a_shard_takes_no_guests_unless_its_rules_say_what_they_read() {
-        let kv = FieldedState::default();
+        let (kv, trust) = (FieldedState::default(), Trust::keys_only());
+        let chain =
+            Chain::direct(SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]).verifying_key());
+        assert!(chain.session(0, &trust).is_ok());
         for commands in [Commands::KeyValue, Commands::Ruled(Arc::new(Plain))] {
-            let shown = commands.shows(&kv, Some(sender()), &[]);
+            let guest = Some((&chain, &trust));
+            let shown = commands.shows((&kv, Time::ZERO), guest, &[]);
             assert!(matches!(shown, Err(Undone::Refused(_))), "{shown:?}");
         }
     }

@@ -22,6 +22,7 @@ use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, To
 use oleaph_logs::Entry;
 
 use crate::across::Deadline;
+use crate::command::body::Chance;
 use crate::command::call::Call;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::graphing::{Graphing, Graphless};
@@ -148,10 +149,13 @@ impl Tried {
 
     /// Whether `call` is the one that was tried, all that it does shows in its
     /// reply and in the keys it writes, and nothing but keys makes that come to
-    /// something else.
-    pub(super) fn is_of_keys(&self, call: &Call) -> bool {
+    /// something else where calls draw of `chance`. What a shard gave a call to
+    /// draw of is kept beside the keys.
+    pub(super) fn is_of_keys(&self, call: &Call, chance: Chance) -> bool {
         let is_plain = call.place().is_none() && call.cause().is_none() && call.duty().is_none();
-        is_plain && self.held.is_none() && self.ran.is_of_keys() && self.call == *call
+        let is_plain = is_plain && call.draw().is_none();
+        let draws_so = self.chance() == call.chance().unwrap_or(chance);
+        is_plain && draws_so && self.held.is_none() && self.ran.is_of_keys() && self.call == *call
     }
 
     /// Whether `holding` still answers as it did, of the keys that are
@@ -178,6 +182,11 @@ impl Tried {
     /// The call.
     pub(super) const fn call(&self) -> &Call {
         &self.call
+    }
+
+    /// What the random values it drew were made of.
+    pub(super) const fn chance(&self) -> Chance {
+        self.kept.chance()
     }
 
     /// What it replied.
@@ -215,6 +224,7 @@ pub(super) enum Of<'found> {
 pub struct Trials<H> {
     holding: H,
     now: Deadline,
+    chance: Chance,
     /// What calls that are to apply before all of them wrote.
     before: Left,
     /// What the calls wrote, last.
@@ -248,11 +258,12 @@ struct Untold;
 
 impl<H: Holding + Copy + Send> Trials<H> {
     /// For calls that run at `now` on `holding`, once what is `before` them
-    /// was written.
-    const fn new(holding: H, now: Deadline, before: Left) -> Self {
+    /// was written, and draw of `chance`.
+    const fn new(holding: H, (now, chance): (Deadline, Chance), before: Left) -> Self {
         Self {
             holding,
             now,
+            chance,
             before,
             written: RwLock::new(BTreeMap::new()),
         }
@@ -307,15 +318,19 @@ impl<M: Medium + Sync> KvStateOn<M>
 where
     Self: Sync,
 {
-    /// To run calls at `moment` on the keys as they are, before their turn:
-    /// nothing changes.
-    pub fn trials(&self, moment: Deadline) -> Trials<&Self> {
-        self.trials_after(moment, Left::default())
+    /// To run calls at `moment` on the keys as they are, before their turn, with
+    /// random values made of `chance`: nothing changes.
+    pub fn trials(&self, at: (Deadline, Chance)) -> Trials<&Self> {
+        self.trials_after(at, Left::default())
     }
 
     /// The same on the keys as they are once what is `before` was written.
-    pub fn trials_after(&self, moment: Deadline, before: Left) -> Trials<&Self> {
-        Trials::new(self, self.clock.now().max(moment), before)
+    pub fn trials_after(
+        &self,
+        (moment, chance): (Deadline, Chance),
+        before: Left,
+    ) -> Trials<&Self> {
+        Trials::new(self, (self.clock.now().max(moment), chance), before)
     }
 }
 
@@ -341,6 +356,7 @@ where
         }
         let state = self.holding();
         let kept = state.resolve(call, state.now()).ok()?.ok()?;
+        let kept = kept.drawing_from(self.chance);
         let opened = state.opened(call, held).into_owned();
         self.run((opened, kept), held)
     }

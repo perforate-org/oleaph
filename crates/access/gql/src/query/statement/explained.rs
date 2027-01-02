@@ -345,7 +345,7 @@ impl Telltale<'_> {
                 self.0.hold(*slot, "drawn".to_owned());
                 return from;
             }
-            Step::Change(change) => return self.change(from, change),
+            Step::Change(change, _) => return self.change(from, change),
             Step::Merge(branch, merge) => self.merge(from, branch, merge),
         })
     }
@@ -981,6 +981,11 @@ impl Telltale<'_> {
                 }
                 return from;
             }
+            Change::React(made) => {
+                self.0.hold(made.asked, "proposed".to_owned());
+                self.0.hold(made.kept, "excluded".to_owned());
+                return from;
+            }
             Change::Node { .. } | Change::Edge { .. } => ("Insert", self.made(change)),
             Change::Rewrite(all) => {
                 let slots = all.iter().map(|(slot, _)| *slot);
@@ -1031,6 +1036,7 @@ impl Telltale<'_> {
                 )
             }
             Change::Mint(_)
+            | Change::React(_)
             | Change::Rewrite(_)
             | Change::Delete(_)
             | Change::Join(..)

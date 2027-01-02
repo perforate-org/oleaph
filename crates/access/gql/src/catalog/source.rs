@@ -1,17 +1,21 @@
 //! Types and expressions as a catalog keeps them, and what is said by them of the
 //! columns of a row: as GQL, which stays the same whatever becomes of the parser's
-//! own form of it.
+//! own form of it. And what tells a function from others, which are types as well.
 
+use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql::format::{FormatError, FormatOptions, format_expr, format_value_type};
-use leaph_gql::{GqlError, parser};
+use leaph_gql::postgres::PostgresFunction;
+use leaph_gql::{GqlError, Value, parser};
+use leaph_gql_eval::postgres::eval_postgres_function;
+use leaph_sql::type_name;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::PropertyId;
 
-use super::name::Name;
+use super::name::{Name, TEMPORARY};
 
 /// What GQL can say.
 pub(crate) trait Spoken: Sized {
@@ -258,6 +262,101 @@ fn call(written: &str) -> Option<&str> {
     });
     let is_whole = end.and_then(|end| called.get(end..)) == Some(")");
     is_whole.then(|| name.rsplit_once('.').map_or(name, |(_, own)| own))
+}
+
+/// What tells a function from all others: what it is called, and the types of the values
+/// that it takes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Callee {
+    name: Name,
+    /// As `pg_catalog` writes them.
+    takes: Vec<Box<str>>,
+}
+
+impl Callee {
+    /// The function called `name` that takes values of the types `takes`; `None` when one
+    /// of them has no name.
+    pub(crate) fn new<'t>(
+        name: Name,
+        takes: impl IntoIterator<Item = &'t ValueType>,
+    ) -> Option<Self> {
+        let takes = takes.into_iter().map(|of| Some(type_name(of)?.into()));
+        let takes = takes.collect::<Option<_>>()?;
+        Some(Self { name, takes })
+    }
+
+    /// What it is called.
+    #[must_use]
+    pub const fn name(&self) -> &Name {
+        &self.name
+    }
+
+    /// The types of what it takes, as `pg_catalog` writes them.
+    #[must_use]
+    pub fn takes(&self) -> &[Box<str>] {
+        &self.takes
+    }
+
+    /// The one called `now` that takes the same.
+    pub(crate) fn recalled(&self, now: Name) -> Self {
+        Self {
+            name: now,
+            takes: self.takes.clone(),
+        }
+    }
+
+    /// Appends `name | count u32 | text*`.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        self.name.encode(out)?;
+        put_count(out, self.takes.len())?;
+        let mut takes = self.takes.iter();
+        takes.try_for_each(|of| put_bytes(out, of.as_bytes()))
+    }
+
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let name = Name::decode(reader)?;
+        let takes = (0..reader.read::<u32>()?).map(|_| Ok(text(reader)?.into()));
+        let takes = takes.collect::<Result<_, DecodeError>>()?;
+        Ok(Self { name, takes })
+    }
+}
+
+impl fmt::Display for Callee {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}({})", Quoted(&self.name), self.takes.join(","))
+    }
+}
+
+/// `name` as a statement has to have it, with its schema if it says one.
+pub(in crate::catalog) struct Quoted<'a>(&'a Name);
+
+impl<'a> Quoted<'a> {
+    /// `name` so.
+    pub(in crate::catalog) const fn new(name: &'a Name) -> Self {
+        Self(name)
+    }
+}
+
+impl fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (schema, own) = self.0.halves();
+        // Whoever has something there does without saying so.
+        let schema = schema.filter(|schema| *schema != TEMPORARY);
+        for (part, end) in schema
+            .map(|schema| (schema, "."))
+            .into_iter()
+            .chain([(own, "")])
+        {
+            let text = Value::Text(part.to_owned());
+            match eval_postgres_function(PostgresFunction::QuoteIdent, &[text]) {
+                Ok(Value::Text(quoted)) => write!(f, "{quoted}{end}")?,
+                // It takes any text.
+                _ => write!(f, "{part}{end}")?,
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

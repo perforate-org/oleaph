@@ -9,7 +9,7 @@ use std::sync::Arc;
 use futures_util::future::join;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
+    Abort, Access, Ahead, Chance, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
     Settling, Spans, Version, Wanted,
 };
 
@@ -43,7 +43,10 @@ pub(crate) async fn run<S: Shards>(
         // Each shard finds whether the app may do what it did in the graph.
         let kept = kept
             .aside(call.whose(space.get()))
-            .reaching(Some(Access::Write));
+            .reaching(Some(Access::Write))
+            // It runs nowhere else, and again with the answers that it awaits
+            // it draws the same.
+            .drawing_from(chance_for(call)?);
         let kept = if has_paid { kept.tracing() } else { kept };
         let finds = Finds::of(results, (space, call), &kept);
         let mut scout = Scout::new(settling);
@@ -83,7 +86,8 @@ pub(crate) async fn run<S: Shards>(
             },
         });
     }
-    let asked = (space, call, settling);
+    let chance = chance_for(call)?;
+    let asked = (space, (call, chance), settling);
     let shards = coordinator.shards;
     // What this client changed itself is in its way no longer then.
     caught_up(shards, |_, changed| changed.meets_call(call)).await;
@@ -112,7 +116,7 @@ pub(crate) async fn run<S: Shards>(
         coordinator,
         touched,
         (space, call.clone()),
-        (release, now),
+        (release, now, chance),
         (read, written),
     )
     .await;
@@ -168,11 +172,11 @@ impl Ran {
 /// came to, or why it could not run.
 async fn rehearsed<S: Shards>(
     coordinator: Coordinator<'_, S>,
-    (space, call, settling): (SpaceId, &oleaph_storage::Call, Settling),
+    (space, (call, chance), settling): (SpaceId, (&oleaph_storage::Call, Chance), Settling),
 ) -> Result<Result<Ran, Abort>, Error> {
     let mut txn = coordinator.begin_for((space, call), None).await;
     let now = coordinator.shards.now();
-    let read = (now, Scout::new(settling));
+    let read = ((now, chance), Scout::new(settling));
     let rehearsal = rehearse(coordinator, &mut txn, (space, call), read).await?;
     Ok(rehearsal.map(|rehearsal| Ran {
         touched: txn.into_touched(),
@@ -182,19 +186,20 @@ async fn rehearsed<S: Shards>(
 }
 
 /// Has the shard that holds the first key of `call`, of `space`,
-/// run it ahead at `now` on what was `read`, reading what it lacks of the
+/// run it ahead at `now`, drawing of `chance`, on what was `read`, reading what it lacks of the
 /// others.
 async fn rehearse<S: Shards>(
     coordinator: Coordinator<'_, S>,
     txn: &mut Across<'_, S>,
     (space, call): (SpaceId, &oleaph_storage::Call),
-    (now, mut read): (Deadline, Scout),
+    ((now, chance), mut read): ((Deadline, Chance), Scout),
 ) -> Result<Result<Rehearsal, Abort>, Error> {
     let home = txn.part(space, &call.home()).await?;
     let (id, at) = (home.shard.id(), home.draft.read_at());
     for _ in 0..MOST_RUNS {
         let asked = Rehearse::new((at, now), call.clone(), read.clone())
-            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?
+            .drawing_from(chance);
         let asked = Call::Rehearse(Box::new(asked));
         let rehearsed = match coordinator.shards.call(id, asked).await {
             Some(Reply::Rehearsed(rehearsed)) => *rehearsed,
@@ -234,7 +239,7 @@ async fn claim<S: Shards>(
     coordinator: Coordinator<'_, S>,
     touched: Vec<Touched>,
     call: (SpaceId, oleaph_storage::Call),
-    ran: (Release, Deadline),
+    (release, now, chance): (Release, Deadline, Chance),
     (read, written): (Scout, Vec<Vec<u8>>),
 ) -> Ending {
     let space = call.0;
@@ -253,9 +258,10 @@ async fn claim<S: Shards>(
     let key = key.unwrap_or_else(|| first.shard.start().to_vec());
     let ttl = lock_ttl(first.assurance);
     let plan = coordinator.plan(*primary_shard, Primary::new(space, key), ttl);
-    let Some(claim) = Claim::new(call, ran, read, shards) else {
+    let Some(claim) = Claim::new(call, (release, now), read, shards) else {
         return Ending::Out(Transacted::Rejected);
     };
+    let claim = claim.drawing_from(chance);
     let leads = awaiting(claim.call(), &touched);
     let prepares = touched
         .into_iter()
@@ -288,6 +294,12 @@ fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId>
     let mut touched = touched.iter();
     let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
     Some(*id)
+}
+
+/// What `call` draws random values of where whoever asks it chooses that.
+pub(crate) fn chance_for(call: &oleaph_storage::Call) -> Result<Chance, Error> {
+    call.fresh_chance()
+        .map_err(|error| Error::Failed(format!("the system has no random bytes: {error}")))
 }
 
 /// Why a call that makes more reads than one may was not run.
